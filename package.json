@@ -1,0 +1,41 @@
+{
+  "name": "modern-chat-application",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Academic Communication & Collaboration Platform (V2)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"npm run dev --workspace=@mca/api\" \"npm run dev --workspace=@mca/web\"",
+    "dev:api": "npm run dev --workspace=@mca/api",
+    "dev:web": "npm run dev --workspace=@mca/web",
+    "build": "npm run build --workspace=@mca/shared && npm run build --workspace=@mca/api && npm run build --workspace=@mca/web",
+    "build:mobile": "npm run build --workspace=@mca/mobile",
+    "typecheck": "npm run typecheck --workspace=@mca/shared && npm run typecheck --workspace=@mca/api && npm run typecheck --workspace=@mca/web && npm run typecheck --workspace=@mca/mobile",
+    "lint": "eslint .",
+    "test": "npm run test --workspace=@mca/shared && npm run test --workspace=@mca/api && npm run test --workspace=@mca/web && npm run test --workspace=@mca/mobile",
+    "test:e2e": "playwright test",
+    "prisma:generate": "npm run prisma:generate --workspace=@mca/api",
+    "prisma:migrate": "npm run prisma:migrate --workspace=@mca/api",
+    "prisma:seed": "npm run prisma:seed --workspace=@mca/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.51.1",
+    "concurrently": "^9.1.2",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "overrides": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

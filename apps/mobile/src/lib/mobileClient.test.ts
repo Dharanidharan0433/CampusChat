@@ -1,0 +1,207 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StudyResourceDTO } from '@mca/shared';
+
+const storeMap = new Map<string, string>();
+const sqliteStore = new Map<string, Record<string, unknown>>();
+const fileExistsMap = new Map<string, { exists: boolean; size?: number }>();
+
+vi.mock('react-native', () => ({
+  Appearance: {
+    getColorScheme: () => 'light',
+    addChangeListener: () => ({ remove: () => {} }),
+  },
+}));
+
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn(async (key: string) => storeMap.get(key) ?? null),
+  setItemAsync: vi.fn(async (key: string, val: string) => {
+    storeMap.set(key, val);
+  }),
+  deleteItemAsync: vi.fn(async (key: string) => {
+    storeMap.delete(key);
+  }),
+}));
+
+vi.mock('expo-constants', () => ({
+  default: {
+    expoConfig: {
+      extra: { apiUrl: 'http://localhost:4000' },
+    },
+  },
+}));
+
+vi.mock('expo-file-system', () => ({
+  documentDirectory: 'file:///mock-docs/',
+  cacheDirectory: 'file:///mock-cache/',
+  getInfoAsync: vi.fn(async (uri: string) => fileExistsMap.get(uri) ?? { exists: false }),
+  makeDirectoryAsync: vi.fn(async (uri: string) => {
+    fileExistsMap.set(uri, { exists: true });
+  }),
+  deleteAsync: vi.fn(async (uri: string) => {
+    fileExistsMap.delete(uri);
+  }),
+  createDownloadResumable: vi.fn((_url: string, targetUri: string) => ({
+    downloadAsync: async () => {
+      fileExistsMap.set(targetUri, { exists: true, size: 1024 });
+      return { status: 200, uri: targetUri };
+    },
+    cancelAsync: async () => {},
+  })),
+}));
+
+vi.mock('expo-sharing', () => ({
+  isAvailableAsync: vi.fn(async () => true),
+  shareAsync: vi.fn(async () => {}),
+}));
+
+vi.mock('expo-sqlite', () => ({
+  openDatabaseAsync: vi.fn(async () => ({
+    execAsync: vi.fn(async () => {}),
+    runAsync: vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('INSERT OR REPLACE INTO offline_resources')) {
+        sqliteStore.set(String(params[0]), {
+          id: params[0],
+          title: params[1],
+          community_id: params[2],
+          community_name: params[3],
+          category: params[4],
+          mime_type: params[5],
+          local_uri: params[6],
+          size_bytes: params[7],
+          last_page: params[8],
+          downloaded_at: params[9],
+        });
+      } else if (sql.includes('DELETE FROM offline_resources WHERE id')) {
+        sqliteStore.delete(String(params[0]));
+      }
+    }),
+    getFirstAsync: vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM offline_resources')) {
+        return sqliteStore.get(String(params[0])) ?? null;
+      }
+      return null;
+    }),
+    getAllAsync: vi.fn(async () => Array.from(sqliteStore.values())),
+  })),
+}));
+
+import { mobileFetch } from './api';
+import { getAccessToken, getRefreshToken, setAuthTokens } from './authStorage';
+import { downloadResourceForOffline, getVerifiedOfflineResource, removeOfflineResource } from './offlineDb';
+import { useMobileStore } from '../stores/useMobileStore';
+
+describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
+  beforeEach(() => {
+    storeMap.clear();
+    sqliteStore.clear();
+    fileExistsMap.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('rotates Bearer JWT tokens transparently on 401 and retries once', async () => {
+    await setAuthTokens({
+      accessToken: 'expired-access-token',
+      refreshToken: 'initial-refresh-token',
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Token expired' } }), { status: 401 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            accessToken: 'fresh-access-token',
+            refreshToken: 'rotated-refresh-token',
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ user: { id: 'u1', displayName: 'Aarav' } }), { status: 200 }),
+      );
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await mobileFetch<{ user: { id: string; displayName: string } }>('/api/v1/auth/me');
+    expect(res.user.displayName).toBe('Aarav');
+    expect(await getAccessToken()).toBe('fresh-access-token');
+    expect(await getRefreshToken()).toBe('rotated-refresh-token');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const refreshInit = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    const headers = refreshInit.headers as Record<string, string>;
+    expect(headers['X-Auth-Mode']).toBe('bearer');
+  });
+
+  it('manages theme, presence, and typing state in useMobileStore', () => {
+    const store = useMobileStore.getState();
+    expect(store.theme).toBe('light');
+    store.toggleTheme();
+    expect(useMobileStore.getState().theme).toBe('dark');
+
+    store.setUserPresence('u2', true);
+    expect(useMobileStore.getState().onlineUsers.u2).toBe(true);
+
+    store.setTyping('conv1', 'u2', 'Priya', true);
+    expect(useMobileStore.getState().typingByConv.conv1).toHaveLength(1);
+    store.setTyping('conv1', 'u2', 'Priya', false);
+    expect(useMobileStore.getState().typingByConv.conv1).toHaveLength(0);
+  });
+
+  it('V6-DEF-01 mobile regression: stores and removes offline resources keyed strictly by attachment.id', async () => {
+    await setAuthTokens({ accessToken: 'tok-1', refreshToken: 'ref-1' });
+    const resource: StudyResourceDTO = {
+      id: 'res-999',
+      title: 'Organic Notes',
+      description: null,
+      category: 'NOTES',
+      courseCode: null,
+      communityId: 'comm-1',
+      communityName: 'Chemistry',
+      unitId: null,
+      unitTitle: null,
+      versionNumber: 1,
+      parentResourceId: null,
+      moderationStatus: 'APPROVED',
+      isOfficial: false,
+      isOutdated: false,
+      helpfulCount: 0,
+      feedbackCount: 0,
+      downloadCount: 0,
+      hasMarkedHelpful: false,
+      isBookmarked: false,
+      lastPage: 1,
+      totalPages: 1,
+      attachment: {
+        id: 'att-777',
+        url: '/api/v1/uploads/notes.pdf',
+        originalName: 'notes.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+      },
+      uploader: {
+        id: 'u1',
+        username: 'u1',
+        displayName: 'User One',
+        avatarUrl: null,
+        academicRole: 'STUDENT',
+        institution: null,
+        department: null,
+        graduationYear: null,
+        bio: null,
+        lastSeenAt: null,
+      },
+      createdAt: new Date().toISOString(),
+    };
+
+    const rec = await downloadResourceForOffline(resource);
+    expect(rec.id).toBe('att-777');
+    expect(await getVerifiedOfflineResource('att-777')).not.toBeNull();
+    expect(await getVerifiedOfflineResource('res-999')).toBeNull();
+
+    await removeOfflineResource('att-777');
+    expect(await getVerifiedOfflineResource('att-777')).toBeNull();
+  });
+});
