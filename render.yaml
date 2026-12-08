@@ -4,10 +4,12 @@ services:
     runtime: node
     plan: starter
     rootDir: .
-    buildCommand: npm ci && npm run prisma:generate && npm run build
+    buildCommand: npm ci --include=optional && npm run prisma:generate && npm run build
     startCommand: npm run prisma:deploy --workspace=@mca/api && npm run start --workspace=@mca/api
     healthCheckPath: /health
     envVars:
+      - key: NODE_VERSION
+        value: "24.12.0"
       - key: NODE_ENV
         value: production
       - key: PORT

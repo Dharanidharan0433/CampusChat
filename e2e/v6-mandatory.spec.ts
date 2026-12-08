@@ -84,7 +84,7 @@ test.describe('CampusChat V6 Mandatory 3-Session Verification Suite', () => {
     await page1.getByLabel('Phone Number').fill(phone2);
     await page1.getByLabel('Email Address').fill(email2);
     await page1.getByRole('button', { name: 'Save Contact' }).click();
-    await expect(page1.getByText('Not available')).toBeVisible();
+    await expect(page1.getByText('Not available', { exact: true })).toBeVisible();
 
     // Duplicate add must be rejected cleanly without creating a second entry
     await page1.getByRole('button', { name: /Add Contact/i }).first().click();
