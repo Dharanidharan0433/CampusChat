@@ -2,6 +2,7 @@
   "expo": {
     "name": "CampusChat",
     "slug": "campuschat",
+    "owner": "dharan0433s-team",
     "scheme": "campuschat",
     "version": "2.0.0",
     "orientation": "portrait",
@@ -33,6 +34,10 @@
       "expo-notifications",
       "expo-sharing"
     ],
-    "extra": {}
+    "extra": {
+      "eas": {
+        "projectId": "33beb129-7d1f-45dd-b7b4-1851b16648a0"
+      }
+    }
   }
 }
