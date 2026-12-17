@@ -243,94 +243,85 @@ communitiesRouter.post('/', async (req, res) => {
       ? Array.from(new Set(input.assignedFacultyIds)).filter((id) => id !== userId)
       : [];
 
-  const created = await prisma.$transaction(async (tx) => {
-    const community = await tx.community.create({
-      data: {
-        name: input.name,
-        slug: slugify(input.name),
-        subjectCode: input.subjectCode || null,
-        subjectKind: input.subjectKind,
-        institutionId: input.subjectKind === 'OFFICIAL' ? input.institutionId ?? null : null,
-        campusId: input.subjectKind === 'OFFICIAL' ? input.campusId ?? null : null,
-        departmentId: input.subjectKind === 'OFFICIAL' ? input.departmentId ?? null : null,
-        programmeId: input.subjectKind === 'OFFICIAL' ? input.programmeId ?? null : null,
-        termId: input.subjectKind === 'OFFICIAL' ? input.termId ?? null : null,
-        batchSectionId: input.subjectKind === 'OFFICIAL' ? input.batchSectionId ?? null : null,
-        institution: resolvedInstitutionName,
-        department: input.department || null,
-        semester: input.semester || null,
-        description: input.description ?? null,
-        category: input.category,
-        visibility: input.subjectKind === 'PERSONAL' ? 'PRIVATE' : input.visibility,
-        requiresApprovalToJoin:
-          input.requiresApprovalToJoin ?? (input.subjectKind === 'OFFICIAL' && input.visibility === 'PRIVATE'),
-        allowStudentResources: input.allowStudentResources ?? true,
-        requireResourceApproval: input.requireResourceApproval ?? false,
-        postingPolicy: 'ALL_MEMBERS',
-        membersCanInvite: input.subjectKind === 'PERSONAL' ? false : true,
-        iconUrl: input.iconUrl ?? null,
-        inviteCode: generateInviteCode(),
-        ownerId: userId,
-        members: {
-          create: [
-            {
-              userId,
-              role: 'OWNER',
-              status: 'ACTIVE',
-              isFacultyAssigned: input.subjectKind === 'OFFICIAL',
-            },
-            ...extraFacultyIds.map((fid) => ({
-              userId: fid,
-              role: 'ADMIN' as const,
-              status: 'ACTIVE' as const,
-              isFacultyAssigned: true,
-            })),
-          ],
+  // Single atomic nested create eliminates interactive transaction timeouts (P2028) over cross-region DB links
+  const created = await prisma.community.create({
+    data: {
+      name: input.name,
+      slug: slugify(input.name),
+      subjectCode: input.subjectCode || null,
+      subjectKind: input.subjectKind,
+      institutionId: input.subjectKind === 'OFFICIAL' ? input.institutionId ?? null : null,
+      campusId: input.subjectKind === 'OFFICIAL' ? input.campusId ?? null : null,
+      departmentId: input.subjectKind === 'OFFICIAL' ? input.departmentId ?? null : null,
+      programmeId: input.subjectKind === 'OFFICIAL' ? input.programmeId ?? null : null,
+      termId: input.subjectKind === 'OFFICIAL' ? input.termId ?? null : null,
+      batchSectionId: input.subjectKind === 'OFFICIAL' ? input.batchSectionId ?? null : null,
+      institution: resolvedInstitutionName,
+      department: input.department || null,
+      semester: input.semester || null,
+      description: input.description ?? null,
+      category: input.category,
+      visibility: input.subjectKind === 'PERSONAL' ? 'PRIVATE' : input.visibility,
+      requiresApprovalToJoin:
+        input.requiresApprovalToJoin ?? (input.subjectKind === 'OFFICIAL' && input.visibility === 'PRIVATE'),
+      allowStudentResources: input.allowStudentResources ?? true,
+      requireResourceApproval: input.requireResourceApproval ?? false,
+      postingPolicy: 'ALL_MEMBERS',
+      membersCanInvite: input.subjectKind === 'PERSONAL' ? false : true,
+      iconUrl: input.iconUrl ?? null,
+      inviteCode: generateInviteCode(),
+      ownerId: userId,
+      members: {
+        create: [
+          {
+            userId,
+            role: 'OWNER',
+            status: 'ACTIVE',
+            isFacultyAssigned: input.subjectKind === 'OFFICIAL',
+          },
+          ...extraFacultyIds.map((fid) => ({
+            userId: fid,
+            role: 'ADMIN' as const,
+            status: 'ACTIVE' as const,
+            isFacultyAssigned: true,
+          })),
+        ],
+      },
+      units: {
+        create: {
+          title: 'Unit 1: Foundations & Syllabus Overview',
+          description: 'Initial syllabus unit for notes, doubts, and revision.',
+          orderIndex: 1,
         },
-        units: {
-          create: {
-            title: 'Unit 1: Foundations & Syllabus Overview',
-            description: 'Initial syllabus unit for notes, doubts, and revision.',
-            orderIndex: 1,
+      },
+      channels: {
+        create: {
+          type: 'CHANNEL',
+          title: 'general',
+          description: 'Primary subject discussion chat',
+          createdById: userId,
+          isPrivate: false,
+          isAnnouncementOnly: false,
+          participants: {
+            create: [
+              { userId, role: 'ADMIN' as const },
+              ...extraFacultyIds.map((fid) => ({ userId: fid, role: 'ADMIN' as const })),
+            ],
           },
         },
       },
-    });
-
-    const baseTime = Date.now();
-    await tx.conversation.create({
-      data: {
-        type: 'CHANNEL',
-        title: 'general',
-        description: 'Primary subject discussion chat',
-        communityId: community.id,
-        createdById: userId,
-        isPrivate: false,
-        isAnnouncementOnly: false,
-        createdAt: new Date(baseTime),
-      },
-    });
-
-    const channels = await tx.conversation.findMany({
-      where: { communityId: community.id },
-      select: { id: true },
-    });
-
-    await tx.conversationParticipant.createMany({
-      data: channels.map((ch) => ({
-        conversationId: ch.id,
-        userId,
-        role: 'ADMIN' as const,
-      })),
-    });
-
-    return tx.community.findUniqueOrThrow({
-      where: { id: community.id },
-      include: buildCommunityInclude(userId),
-    });
+    },
+    include: buildCommunityInclude(userId),
   });
 
   const dto = serializeCommunity(created, created.members[0] ?? null, userId);
+  const io = getSocketServer();
+  if (io && created.channels[0]?.id) {
+    io.in(`user:${userId}`).socketsJoin(`conv:${created.channels[0].id}`);
+    for (const fid of extraFacultyIds) {
+      io.in(`user:${fid}`).socketsJoin(`conv:${created.channels[0].id}`);
+    }
+  }
   if (input.subjectKind === 'OFFICIAL') {
     await recordAuditLog({
       actorId: userId,
@@ -344,7 +335,7 @@ communitiesRouter.post('/', async (req, res) => {
     });
   }
   if (created.visibility === 'PUBLIC') {
-    getSocketServer()?.emit('conversation:updated', {
+    io?.emit('conversation:updated', {
       conversationId: created.channels[0]?.id ?? created.id,
     });
   }

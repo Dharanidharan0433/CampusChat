@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -99,6 +99,11 @@ export function LibraryPage() {
   const [uploadAttachmentId, setUploadAttachmentId] = useState<string | null>(null);
   const [uploadFileName, setUploadFileName] = useState<string | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [savingResource, setSavingResource] = useState(false);
+  const [savingFolder, setSavingFolder] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const [editingResourceId, setEditingResourceId] = useState<string | null>(null);
   const [editResourceTitle, setEditResourceTitle] = useState('');
@@ -168,7 +173,9 @@ export function LibraryPage() {
 
   async function handleCreateFolder(e: FormEvent) {
     e.preventDefault();
+    if (savingFolder || !folderName.trim()) return;
     setActionError(null);
+    setSavingFolder(true);
     try {
       await apiFetch('/api/v1/library/folders', {
         method: 'POST',
@@ -183,6 +190,8 @@ export function LibraryPage() {
       await refreshAll();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Could not create folder');
+    } finally {
+      setSavingFolder(false);
     }
   }
 
@@ -191,14 +200,24 @@ export function LibraryPage() {
     if (!file) return;
     setActionError(null);
     setUploadingFile(true);
+    setUploadProgress(0);
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     try {
-      const uploaded = await uploadFileAttachment(file);
+      const uploaded = await uploadFileAttachment(file, {
+        signal: controller.signal,
+        onProgress: (pct) => setUploadProgress(pct),
+      });
       setUploadAttachmentId(uploaded.id);
       setUploadFileName(uploaded.originalName);
       if (!uploadTitle) setUploadTitle(file.name.replace(/\.[^.]+$/, ''));
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Upload failed');
+      if (!(err instanceof ApiError && err.code === 'UPLOAD_CANCELLED')) {
+        setActionError(err instanceof Error ? err.message : 'Upload failed');
+      }
     } finally {
+      uploadAbortRef.current = null;
       setUploadingFile(false);
       e.target.value = '';
     }
@@ -206,13 +225,15 @@ export function LibraryPage() {
 
   async function handleSavePersonalFile(e: FormEvent) {
     e.preventDefault();
+    if (savingResource) return;
     if (!uploadAttachmentId) {
       setActionError('Select a file to upload first.');
       return;
     }
     setActionError(null);
+    setSavingResource(true);
     try {
-      await apiFetch('/api/v1/resources', {
+      const created = await apiFetch<{ resource: StudyResourceDTO }>('/api/v1/resources', {
         method: 'POST',
         body: JSON.stringify({
           title: uploadTitle.trim(),
@@ -221,19 +242,27 @@ export function LibraryPage() {
           folderId: activeFolderId || null,
         }),
       });
+      queryClient.setQueriesData<LibraryResponse>({ queryKey: ['library'] }, (prev) =>
+        prev ? { ...prev, personalResources: [created.resource, ...prev.personalResources] } : prev,
+      );
       setUploadTitle('');
       setUploadAttachmentId(null);
       setUploadFileName(null);
+      setUploadProgress(0);
       setShowUploadForm(false);
-      await refreshAll();
+      void refreshAll();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Could not save file to library');
+    } finally {
+      setSavingResource(false);
     }
   }
 
   async function handleCreateNote(e: FormEvent) {
     e.preventDefault();
+    if (savingNote || !noteTitle.trim() || !noteBody.trim()) return;
     setActionError(null);
+    setSavingNote(true);
     try {
       await apiFetch('/api/v1/notes', {
         method: 'POST',
@@ -251,6 +280,8 @@ export function LibraryPage() {
       await refreshAll();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Could not save study note');
+    } finally {
+      setSavingNote(false);
     }
   }
 
@@ -422,8 +453,12 @@ export function LibraryPage() {
               <button type="button" onClick={() => setShowFolderForm(false)} className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-sm font-semibold">
                 Cancel
               </button>
-              <button type="submit" className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2563EB] text-white text-sm font-semibold">
-                Create Folder
+              <button
+                type="submit"
+                disabled={savingFolder}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2563EB] text-white text-sm font-semibold disabled:opacity-50"
+              >
+                {savingFolder ? 'Creating...' : 'Create Folder'}
               </button>
             </div>
           </form>
@@ -443,22 +478,49 @@ export function LibraryPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-sm font-semibold cursor-pointer hover:bg-[var(--bg-subtle)]">
                 <Upload className="w-4 h-4" />
-                <span>{uploadingFile ? 'Uploading...' : uploadFileName ?? 'Choose PDF, Slide, Image or Doc'}</span>
-                <input type="file" onChange={handleFileSelect} className="hidden" />
+                <span>
+                  {uploadingFile
+                    ? `Uploading ${uploadProgress}%...`
+                    : uploadFileName
+                      ? `Uploaded: ${uploadFileName}`
+                      : 'Choose PDF, Slide, Image or Doc'}
+                </span>
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.zip"
+                  onChange={handleFileSelect}
+                  disabled={uploadingFile}
+                  className="hidden"
+                />
               </label>
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setShowUploadForm(false)} className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-sm font-semibold">
-                  Cancel
+                <button
+                  type="button"
+                  onClick={() => {
+                    uploadAbortRef.current?.abort();
+                    setShowUploadForm(false);
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-sm font-semibold"
+                >
+                  {uploadingFile ? 'Cancel Upload' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
-                  disabled={!uploadAttachmentId || uploadingFile}
+                  disabled={!uploadAttachmentId || uploadingFile || savingResource}
                   className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2563EB] text-white text-sm font-semibold disabled:opacity-50"
                 >
-                  Save to Library
+                  {savingResource ? 'Saving...' : 'Save to Library'}
                 </button>
               </div>
             </div>
+            {uploadingFile && (
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-[#2563EB] transition-all duration-150"
+                  style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                />
+              </div>
+            )}
           </form>
         )}
 

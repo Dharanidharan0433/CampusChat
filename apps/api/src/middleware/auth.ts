@@ -43,6 +43,31 @@ declare module 'express-serve-static-core' {
   }
 }
 
+const AUTH_CACHE_TTL_MS = 15_000;
+const LAST_USED_UPDATE_INTERVAL_MS = 300_000;
+
+interface CachedAuthEntry {
+  user: Omit<AuthenticatedUser, 'sessionId'> & { isSuspended: boolean };
+  sessionId: string;
+  sessionExpiresAtMs: number;
+  lastUsedAtMs: number;
+  cachedAtMs: number;
+}
+
+const sessionAuthCache = new Map<string, CachedAuthEntry>();
+
+export function invalidateAuthCacheForSession(sessionId: string): void {
+  sessionAuthCache.delete(sessionId);
+}
+
+export function invalidateAuthCacheForUser(userId: string): void {
+  for (const [sid, entry] of sessionAuthCache.entries()) {
+    if (entry.user.id === userId) {
+      sessionAuthCache.delete(sid);
+    }
+  }
+}
+
 export async function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const cookieToken = req.cookies?.[ACCESS_COOKIE_NAME] as string | undefined;
   const authHeader = req.headers.authorization;
@@ -61,6 +86,39 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     payload = verifyAccessToken(token);
   } catch {
     throw new UnauthorizedError('Invalid or expired access token', 'TOKEN_EXPIRED');
+  }
+
+  const nowMs = Date.now();
+  const cacheEnabled = env.NODE_ENV !== 'test';
+  const cached = cacheEnabled ? sessionAuthCache.get(payload.sessionId) : undefined;
+  if (
+    cached &&
+    cached.user.id === payload.sub &&
+    nowMs - cached.cachedAtMs < AUTH_CACHE_TTL_MS &&
+    cached.sessionExpiresAtMs > nowMs &&
+    !cached.user.isSuspended
+  ) {
+    if (nowMs - cached.lastUsedAtMs > LAST_USED_UPDATE_INTERVAL_MS) {
+      cached.lastUsedAtMs = nowMs;
+      void prisma.session
+        .update({ where: { id: cached.sessionId }, data: { lastUsedAt: new Date(nowMs) } })
+        .catch(() => undefined);
+    }
+    req.user = {
+      id: cached.user.id,
+      email: cached.user.email,
+      phoneNumber: cached.user.phoneNumber,
+      phoneVerifiedAt: cached.user.phoneVerifiedAt,
+      username: cached.user.username,
+      displayName: cached.user.displayName,
+      academicRole: cached.user.academicRole,
+      platformRole: cached.user.platformRole,
+      isVerifiedFaculty: cached.user.isVerifiedFaculty,
+      emailVerifiedAt: cached.user.emailVerifiedAt,
+      sessionId: cached.sessionId,
+    };
+    next();
+    return;
   }
 
   const [user, session] = await Promise.all([
@@ -87,18 +145,34 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
   ]);
 
   if (!user || user.isSuspended) {
+    invalidateAuthCacheForUser(payload.sub);
     throw new UnauthorizedError('Account unavailable or suspended');
   }
 
   if (!session || session.revokedAt || session.expiresAt < new Date()) {
+    invalidateAuthCacheForSession(payload.sessionId);
     throw new UnauthorizedError('Session has been revoked or expired', 'SESSION_REVOKED');
   }
 
-  // Throttle session lastUsedAt updates (every 60s) so Linked Devices always show accurate timestamps
-  if (!session.lastUsedAt || Date.now() - session.lastUsedAt.getTime() > 60_000) {
+  const lastUsedAtMs = session.lastUsedAt?.getTime() ?? 0;
+  // Throttle session lastUsedAt updates (every 5m) so Linked Devices show recent timestamps without slowing API calls
+  if (!session.lastUsedAt || nowMs - lastUsedAtMs > LAST_USED_UPDATE_INTERVAL_MS) {
     void prisma.session
-      .update({ where: { id: session.id }, data: { lastUsedAt: new Date() } })
+      .update({ where: { id: session.id }, data: { lastUsedAt: new Date(nowMs) } })
       .catch(() => undefined);
+  }
+
+  if (cacheEnabled) {
+    if (sessionAuthCache.size > 2000) {
+      sessionAuthCache.clear();
+    }
+    sessionAuthCache.set(session.id, {
+      user,
+      sessionId: session.id,
+      sessionExpiresAtMs: session.expiresAt.getTime(),
+      lastUsedAtMs: !session.lastUsedAt || nowMs - lastUsedAtMs > LAST_USED_UPDATE_INTERVAL_MS ? nowMs : lastUsedAtMs,
+      cachedAtMs: nowMs,
+    });
   }
 
   req.user = {

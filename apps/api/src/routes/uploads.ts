@@ -12,6 +12,7 @@ import {
   computeSha256Hex,
   createPresignedUpload,
   deleteStoredObject,
+  putS3ObjectBuffer,
   readLocalUploadPath,
   readS3ObjectStream,
   saveLocalUpload,
@@ -298,6 +299,48 @@ uploadsRouter.put(
       data: { sha256Hash },
     });
 
+    res.json({ attachment: serializeAttachment(updated), sha256Hash });
+  },
+);
+
+// Same-origin fallback relay for environments where direct S3 presigned PUT is blocked by strict firewalls
+uploadsRouter.put(
+  '/relay/:id',
+  requireAuth,
+  requireVerifiedEmail,
+  express.raw({ type: '*/*', limit: '16mb' }),
+  async (req, res) => {
+    const attachment = await prisma.attachment.findUnique({
+      where: { id: String(req.params.id) },
+    });
+    if (!attachment || attachment.uploaderId !== req.user!.id) {
+      throw new NotFoundError('Upload target not found');
+    }
+
+    const body = req.body as Buffer;
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      throw new BadRequestError('Empty file payload');
+    }
+    if (body.length > env.UPLOAD_MAX_BYTES || body.length !== attachment.sizeBytes) {
+      throw new BadRequestError('Uploaded file size does not match presigned declaration');
+    }
+
+    const validSignature = await validateFileSignature(attachment.mimeType, body);
+    if (!validSignature) {
+      throw new BadRequestError('File content does not match declared file type', 'INVALID_FILE_SIGNATURE');
+    }
+
+    const sha256Hash = computeSha256Hex(body);
+    if (env.STORAGE_DRIVER === 's3') {
+      await putS3ObjectBuffer(attachment.storageKey, attachment.mimeType, body);
+    } else {
+      await saveLocalUpload(attachment.storageKey, body);
+    }
+
+    const updated = await prisma.attachment.update({
+      where: { id: attachment.id },
+      data: { sha256Hash },
+    });
     res.json({ attachment: serializeAttachment(updated), sha256Hash });
   },
 );

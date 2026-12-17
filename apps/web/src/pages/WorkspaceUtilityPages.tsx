@@ -120,6 +120,7 @@ export function ContactsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [startingUserId, setStartingUserId] = useState<string | null>(null);
 
   const contactsQuery = useQuery({
     queryKey: ['contacts'],
@@ -147,6 +148,7 @@ export function ContactsPage() {
 
   async function handleAddContact(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg(null);
     setFeedback(null);
     if (!contactPhone.trim() && !contactEmail.trim()) {
@@ -163,6 +165,11 @@ export function ContactsPage() {
           ...(contactEmail.trim() ? { email: contactEmail.trim().toLowerCase() } : {}),
         }),
       });
+      queryClient.setQueryData<{ contacts: ContactDTO[] }>(['contacts'], (prev) => {
+        if (!prev) return { contacts: [res.contact] };
+        const filtered = prev.contacts.filter((c) => c.id !== res.contact.id);
+        return { contacts: [res.contact, ...filtered] };
+      });
       setContactName('');
       setContactPhone('');
       setContactEmail('');
@@ -172,7 +179,7 @@ export function ContactsPage() {
           ? `${res.contact.displayName} was added to your contacts and is on CampusChat.`
           : `${res.contact.displayName} saved. Status shows "Not available" until they verify and enable discovery or connect via invite link.`,
       );
-      await refreshAll();
+      void refreshAll();
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : 'Could not save contact.');
     } finally {
@@ -181,15 +188,29 @@ export function ContactsPage() {
   }
 
   async function startChat(targetUserId: string) {
+    if (startingUserId) return;
     setErrorMsg(null);
+    setStartingUserId(targetUserId);
     try {
       const res = await apiFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/direct', {
         method: 'POST',
         body: JSON.stringify({ targetUserId }),
       });
+      queryClient.setQueriesData<{ conversations: ConversationDTO[] }>(
+        { queryKey: ['conversations'] },
+        (prev) => {
+          if (!prev) return prev;
+          const exists = prev.conversations.some((c) => c.id === res.conversation.id);
+          return exists
+            ? prev
+            : { ...prev, conversations: [res.conversation, ...prev.conversations] };
+        },
+      );
       navigate(`/chats?conversationId=${res.conversation.id}`);
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : 'Could not start chat.');
+    } finally {
+      setStartingUserId(null);
     }
   }
 
@@ -352,7 +373,7 @@ export function ContactsPage() {
                 disabled={submitting}
                 className="min-h-[44px] px-5 py-2 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-[15px] font-semibold disabled:opacity-50"
               >
-                {submitting ? 'Saving...' : 'Save Contact'}
+                {submitting ? 'Adding...' : 'Save Contact'}
               </button>
             </div>
           </form>
@@ -441,10 +462,12 @@ export function ContactsPage() {
                     {c.isRegistered && c.contactUser ? (
                       <button
                         type="button"
+                        disabled={startingUserId === c.contactUser.id}
                         onClick={() => startChat(c.contactUser!.id)}
-                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-[15px] font-semibold"
+                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-[15px] font-semibold disabled:opacity-60"
                       >
-                        <MessageSquare className="w-4 h-4" /> Message
+                        <MessageSquare className="w-4 h-4" />{' '}
+                        {startingUserId === c.contactUser.id ? 'Opening...' : 'Start Chat'}
                       </button>
                     ) : (
                       <button

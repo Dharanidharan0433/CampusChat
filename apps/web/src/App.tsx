@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type { PublicUserDTO } from '@mca/shared';
@@ -7,23 +7,45 @@ import { CampusChatLogo } from './components/ui';
 import { ApiError, apiFetch } from './lib/api';
 import { subscribeAuthChange } from './lib/authSync';
 import { disconnectSocket } from './lib/socket';
-import { AdminPage } from './pages/AdminPage';
-import { AuthPage } from './pages/AuthPage';
-import { CalendarPage } from './pages/CalendarPage';
-import { LandingPage } from './pages/LandingPage';
-import { PrivacyPolicyPage, TermsOfServicePage } from './pages/LegalPages';
-import { LibraryPage } from './pages/LibraryPage';
-import { MessagesWorkspace } from './pages/MessagesWorkspace';
-import { ProfilePage } from './pages/ProfilePage';
-import { ResourcesPage } from './pages/ResourcesPage';
-import { SubjectsPage } from './pages/SubjectsPage';
-import {
-  AnnouncementsPage,
-  BookmarksPage,
-  ContactsPage,
-  NotificationsPage,
-} from './pages/WorkspaceUtilityPages';
 import { useAppStore } from './stores/useAppStore';
+
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
+const LandingPage = lazy(() => import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })));
+const PrivacyPolicyPage = lazy(() =>
+  import('./pages/LegalPages').then((m) => ({ default: m.PrivacyPolicyPage })),
+);
+const TermsOfServicePage = lazy(() =>
+  import('./pages/LegalPages').then((m) => ({ default: m.TermsOfServicePage })),
+);
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage })));
+const MessagesWorkspace = lazy(() =>
+  import('./pages/MessagesWorkspace').then((m) => ({ default: m.MessagesWorkspace })),
+);
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const ResourcesPage = lazy(() => import('./pages/ResourcesPage').then((m) => ({ default: m.ResourcesPage })));
+const SubjectsPage = lazy(() => import('./pages/SubjectsPage').then((m) => ({ default: m.SubjectsPage })));
+const AnnouncementsPage = lazy(() =>
+  import('./pages/WorkspaceUtilityPages').then((m) => ({ default: m.AnnouncementsPage })),
+);
+const BookmarksPage = lazy(() =>
+  import('./pages/WorkspaceUtilityPages').then((m) => ({ default: m.BookmarksPage })),
+);
+const ContactsPage = lazy(() =>
+  import('./pages/WorkspaceUtilityPages').then((m) => ({ default: m.ContactsPage })),
+);
+const NotificationsPage = lazy(() =>
+  import('./pages/WorkspaceUtilityPages').then((m) => ({ default: m.NotificationsPage })),
+);
+
+function RouteFallback() {
+  return (
+    <div className="flex-1 min-h-[240px] flex items-center justify-center text-xs text-[var(--text-muted)]">
+      Loading view...
+    </div>
+  );
+}
 
 function ProtectedRoute({
   children,
@@ -50,6 +72,7 @@ export default function App() {
   const { user, setUser, resetSessionState, theme } = useAppStore();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
+  const lastSyncRef = useRef(0);
   const location = useLocation();
   const effectivePendingVerifyEmail =
     location.pathname === '/login' || location.pathname === '/register'
@@ -61,6 +84,7 @@ export default function App() {
   }, [theme]);
 
   const syncSessionFromCookie = useCallback(async () => {
+    lastSyncRef.current = Date.now();
     const previousUserId = useAppStore.getState().user?.id ?? null;
     try {
       const res = await apiFetch<{ user: PublicUserDTO }>('/api/v1/auth/me');
@@ -101,10 +125,12 @@ export default function App() {
       void syncSessionFromCookie();
     });
     const onFocus = () => {
-      void syncSessionFromCookie();
+      if (Date.now() - lastSyncRef.current > 30_000) {
+        void syncSessionFromCookie();
+      }
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && Date.now() - lastSyncRef.current > 30_000) {
         void syncSessionFromCookie();
       }
     };
@@ -129,7 +155,8 @@ export default function App() {
   }
 
   return (
-    <Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
       {/* Public Marketing & Legal Routes */}
       <Route path="/" element={<LandingPage />} />
       <Route path="/privacy" element={<PrivacyPolicyPage />} />
@@ -169,6 +196,7 @@ export default function App() {
       <Route path="/admin" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><AdminPage /></ProtectedRoute>} />
       <Route path="/settings" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><ProfilePage /></ProtectedRoute>} />
       <Route path="*" element={<Navigate to={user ? '/chats' : '/'} replace />} />
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }

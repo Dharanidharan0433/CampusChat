@@ -97,7 +97,7 @@ test.describe('CampusChat V6 Consumer Experience, Contacts, Unified Attachments 
     await page1.getByRole('button', { name: 'Save Contact' }).click();
     await expect(page1.getByRole('heading', { name: `Student Two ${suffix}` })).toBeVisible();
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '10-contacts-desktop.png') });
-    await page1.getByRole('button', { name: 'Message' }).first().click();
+    await page1.getByRole('button', { name: 'Start Chat' }).first().click();
     await expect(page1).toHaveURL(/conversationId=/);
 
     await page1.getByLabel('Message input').fill('Tip: Double check time complexity before submitting Lab 1.');
@@ -117,8 +117,8 @@ test.describe('CampusChat V6 Consumer Experience, Contacts, Unified Attachments 
     await page2.getByLabel('Send message').click();
     await expect(page1.getByRole('main').getByText(/non-negative weights/i)).toBeVisible();
 
-    await page1.getByRole('main').getByText(/non-negative weights/i).hover();
-    await page1.getByRole('button', { name: 'Save to Library' }).last().click();
+    await page1.getByRole('main').getByText(/non-negative weights/i).click({ button: 'right' });
+    await page1.getByRole('menu', { name: 'Message context menu' }).getByRole('menuitem', { name: 'Save to Library' }).click();
     await page1.getByLabel('Study Note Title').fill(`Dijkstra Weight Rule ${suffix}`);
     await page1.getByLabel('Topic', { exact: true }).fill('Graph Theory');
     const dialog = page1.getByRole('dialog', { name: 'Save to Library' });

@@ -1,4 +1,9 @@
-import type { AttachmentDTO } from '@mca/shared';
+import {
+  ALLOWED_UPLOAD_MIME_TYPES,
+  MAX_UPLOAD_BYTES,
+  resolveUploadMimeType,
+  type AttachmentDTO,
+} from '@mca/shared';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
 
@@ -112,10 +117,97 @@ export async function apiFetch<T>(
   return json as T;
 }
 
+function putWithProgress(params: {
+  url: string;
+  file: File;
+  mimeType: string;
+  withCredentials: boolean;
+  csrfToken?: string | null;
+  onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+}): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', params.url, true);
+    xhr.timeout = 120_000;
+    if (params.withCredentials) {
+      xhr.withCredentials = true;
+      if (params.csrfToken) xhr.setRequestHeader('X-CSRF-Token', params.csrfToken);
+    }
+    xhr.setRequestHeader('Content-Type', params.mimeType);
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        params.onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    const onAbort = () => xhr.abort();
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+
+    xhr.onload = () => {
+      params.signal?.removeEventListener('abort', onAbort);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        params.onProgress?.(100);
+        resolve();
+      } else {
+        let errMessage = `Upload failed (${xhr.status})`;
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { error?: { message?: string } };
+          if (parsed?.error?.message) errMessage = parsed.error.message;
+        } catch {
+          // XML/non-JSON storage response
+        }
+        reject(new ApiError(xhr.status, 'UPLOAD_FAILED', errMessage));
+      }
+    };
+
+    xhr.onerror = () => {
+      params.signal?.removeEventListener('abort', onAbort);
+      reject(new ApiError(0, 'NETWORK_ERROR', 'Upload interrupted by network error'));
+    };
+
+    xhr.ontimeout = () => {
+      params.signal?.removeEventListener('abort', onAbort);
+      reject(new ApiError(0, 'UPLOAD_TIMEOUT', 'Upload timed out. Check your connection and try again.'));
+    };
+
+    xhr.onabort = () => {
+      params.signal?.removeEventListener('abort', onAbort);
+      reject(new ApiError(0, 'UPLOAD_CANCELLED', 'Upload cancelled'));
+    };
+
+    xhr.send(params.file);
+  });
+}
+
 export async function uploadFileAttachment(
   file: File,
   options?: { onProgress?: (percent: number) => void; signal?: AbortSignal },
 ): Promise<AttachmentDTO> {
+  if (file.size <= 0) {
+    throw new ApiError(400, 'EMPTY_FILE', 'Selected file is empty.');
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new ApiError(
+      413,
+      'FILE_TOO_LARGE',
+      `File exceeds the maximum limit of ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB.`,
+    );
+  }
+
+  const mimeType = resolveUploadMimeType(file.name, file.type);
+  if (
+    !mimeType ||
+    !ALLOWED_UPLOAD_MIME_TYPES.includes(mimeType as (typeof ALLOWED_UPLOAD_MIME_TYPES)[number])
+  ) {
+    throw new ApiError(
+      400,
+      'UNSUPPORTED_FILE_TYPE',
+      'Unsupported file format. Upload PDF, PNG, JPG, WEBP, GIF, DOCX, PPTX, XLSX, TXT, CSV, or ZIP.',
+    );
+  }
+
   const presign = await apiFetch<{
     attachment: AttachmentDTO;
     uploadUrl: string;
@@ -125,64 +217,60 @@ export async function uploadFileAttachment(
     signal: options?.signal,
     body: JSON.stringify({
       fileName: file.name,
-      mimeType: file.type || 'application/octet-stream',
+      mimeType,
       sizeBytes: file.size,
     }),
   });
 
-  const targetUrl = presign.driver === 'local' ? `${API_BASE}${presign.uploadUrl}` : presign.uploadUrl;
-  const csrf = presign.driver === 'local' ? getCookieValue('mca_csrf') ?? (await ensureCsrfToken()) : null;
+  if (presign.driver === 'local') {
+    const csrf = getCookieValue('mca_csrf') ?? (await ensureCsrfToken());
+    await putWithProgress({
+      url: `${API_BASE}${presign.uploadUrl}`,
+      file,
+      mimeType,
+      withCredentials: true,
+      csrfToken: csrf,
+      onProgress: options?.onProgress,
+      signal: options?.signal,
+    });
+    return presign.attachment;
+  }
 
-  await new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', targetUrl, true);
-    if (presign.driver === 'local') {
-      xhr.withCredentials = true;
-      if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
-    }
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-
-    xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable && evt.total > 0) {
-        options?.onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
-      }
-    };
-
-    const onAbort = () => xhr.abort();
-    options?.signal?.addEventListener('abort', onAbort, { once: true });
-
-    xhr.onload = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      if (xhr.status >= 200 && xhr.status < 300) {
-        options?.onProgress?.(100);
-        resolve();
-      } else {
-        reject(new ApiError(xhr.status, 'UPLOAD_FAILED', 'Failed to upload file'));
-      }
-    };
-
-    xhr.onerror = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      reject(new ApiError(0, 'NETWORK_ERROR', 'Upload interrupted by network error'));
-    };
-
-    xhr.onabort = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      reject(new ApiError(0, 'UPLOAD_CANCELLED', 'Upload cancelled'));
-    };
-
-    xhr.send(file);
-  });
-
-  if (presign.driver === 's3') {
+  try {
+    await putWithProgress({
+      url: presign.uploadUrl,
+      file,
+      mimeType,
+      withCredentials: false,
+      onProgress: options?.onProgress,
+      signal: options?.signal,
+    });
     const finalized = await apiFetch<{ attachment: AttachmentDTO }>(
       `/api/v1/uploads/${presign.attachment.id}/finalize`,
       { method: 'POST', signal: options?.signal },
     );
     return finalized.attachment;
+  } catch (err) {
+    // Fallback to authorized same-origin relay if direct object-storage PUT is blocked by a strict network/proxy
+    if (
+      err instanceof ApiError &&
+      err.code === 'NETWORK_ERROR' &&
+      !options?.signal?.aborted
+    ) {
+      const csrf = getCookieValue('mca_csrf') ?? (await ensureCsrfToken());
+      await putWithProgress({
+        url: `${API_BASE}/api/v1/uploads/relay/${presign.attachment.id}`,
+        file,
+        mimeType,
+        withCredentials: true,
+        csrfToken: csrf,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+      });
+      return { ...presign.attachment };
+    }
+    throw err;
   }
-
-  return presign.attachment;
 }
 
 export function resolveFileUrl(url: string): string {

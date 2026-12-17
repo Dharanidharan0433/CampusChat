@@ -484,6 +484,11 @@ export default function ChatDetailScreen() {
               const showDateSep =
                 !prevChronological ||
                 new Date(item.createdAt).toDateString() !== new Date(prevChronological.createdAt).toDateString();
+              const groupedWithPrev =
+                Boolean(prevChronological) &&
+                !showDateSep &&
+                prevChronological.senderId === item.senderId &&
+                new Date(item.createdAt).getTime() - new Date(prevChronological.createdAt).getTime() < 5 * 60 * 1000;
 
               return (
                 <View>
@@ -498,22 +503,28 @@ export default function ChatDetailScreen() {
                   )}
 
                   <Pressable
-                    onLongPress={() => setActionTarget(item)}
+                    onLongPress={() => {
+                      if (!item.deletedAt) setActionTarget(item);
+                    }}
                     style={[
                       styles.bubble,
                       {
                         alignSelf: isMine ? 'flex-end' : 'flex-start',
+                        marginTop: groupedWithPrev ? 2 : 8,
                         backgroundColor: isMine ? colors.bubbleMine : colors.bubbleOther,
                         borderColor: colors.border,
                         borderWidth: isMine ? 0 : 1,
                       },
                     ]}
                   >
-                    {!isMine && (
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: colors.primary, marginBottom: 2 }}>
-                        {item.sender.displayName}
-                      </Text>
-                    )}
+                    {!isMine &&
+                      !groupedWithPrev &&
+                      conversation?.type !== 'DIRECT' &&
+                      conversation?.type !== 'SELF' && (
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: colors.primary, marginBottom: 2 }}>
+                          {item.sender.displayName}
+                        </Text>
+                      )}
 
                     {item.forwardedFrom && (
                       <Text style={{ fontSize: 12, fontStyle: 'italic', color: isMine ? '#DBEAFE' : colors.muted, marginBottom: 4 }}>
@@ -849,7 +860,7 @@ export default function ChatDetailScreen() {
                   <Text style={{ color: colors.warning, fontSize: 15, fontWeight: '600' }}>Delete for Me</Text>
                 </Pressable>
 
-                {actionTarget.senderId === user?.id && !actionTarget.deletedAt && (
+                {(actionTarget.senderId === user?.id || isGroupAdmin) && !actionTarget.deletedAt && (
                   <Pressable
                     onPress={async () => {
                       await mobileFetch(`/api/v1/conversations/messages/${actionTarget.id}?scope=everyone`, { method: 'DELETE' });

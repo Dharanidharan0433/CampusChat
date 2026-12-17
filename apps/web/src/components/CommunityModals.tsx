@@ -1,8 +1,9 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera, Forward, Trash2, X } from 'lucide-react';
 import type {
   CommunityCategory,
+  CommunityDTO,
   CommunityVisibility,
   ContactDTO,
   ConversationDTO,
@@ -21,6 +22,7 @@ export function CreateGroupModal({
   onClose: () => void;
   onCreated: (conversationId: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -77,6 +79,7 @@ export function CreateGroupModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     if (title.trim().length < 2) {
       setError('Group name must be at least 2 characters');
@@ -84,7 +87,7 @@ export function CreateGroupModal({
     }
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ conversation: { id: string } }>('/api/v1/conversations/group', {
+      const res = await apiFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/group', {
         method: 'POST',
         body: JSON.stringify({
           title: title.trim(),
@@ -93,6 +96,16 @@ export function CreateGroupModal({
           participantIds: selectedIds,
         }),
       });
+      queryClient.setQueriesData<{ conversations: ConversationDTO[] }>(
+        { queryKey: ['conversations'] },
+        (prev) => {
+          if (!prev) return prev;
+          const exists = prev.conversations.some((c) => c.id === res.conversation.id);
+          return exists
+            ? prev
+            : { ...prev, conversations: [res.conversation, ...prev.conversations] };
+        },
+      );
       onCreated(res.conversation.id);
       onClose();
     } catch (err) {
@@ -207,6 +220,7 @@ export function CreateCommunityModal({
   onCreated: (communityId: string, defaultChannelId?: string) => void;
 }) {
   const { user } = useAppStore();
+  const queryClient = useQueryClient();
   const [name, setName] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [subjectKind, setSubjectKind] = useState<SubjectKind>('PEER_STUDY');
@@ -239,16 +253,21 @@ export function CreateCommunityModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+    if (name.trim().length < 2) {
+      setError('Subject name must be at least 2 characters');
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ community: { id: string; channels: Array<{ id: string; title: string | null }> } }>(
+      const res = await apiFetch<{ community: CommunityDTO }>(
         '/api/v1/communities',
         {
           method: 'POST',
           body: JSON.stringify({
             name: name.trim(),
-            avatarUrl: avatarUrl.trim() || undefined,
+            iconUrl: avatarUrl.trim() || undefined,
             subjectKind,
             ...(subjectKind === 'OFFICIAL' ? { institutionId: institutionId || authorizedInstitutions[0]?.id } : {}),
             subjectCode: subjectCode.trim() || undefined,
@@ -263,6 +282,11 @@ export function CreateCommunityModal({
           }),
         },
       );
+      queryClient.setQueryData<{ communities: CommunityDTO[] }>(['communities'], (prev) => {
+        if (!prev) return { communities: [res.community] };
+        const exists = prev.communities.some((c) => c.id === res.community.id);
+        return exists ? prev : { communities: [res.community, ...prev.communities] };
+      });
       const general = res.community.channels.find((c) => c.title === 'general') ?? res.community.channels[0];
       onCreated(res.community.id, general?.id);
       onClose();

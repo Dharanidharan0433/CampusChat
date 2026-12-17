@@ -168,20 +168,31 @@ conversationsRouter.post('/self', async (req, res) => {
   });
 
   if (!conversation) {
-    conversation = await prisma.conversation.create({
-      data: {
-        type: 'SELF',
-        title: 'Saved Messages',
-        description: 'Your private space for study notes, links, and files.',
-        directKey,
-        isPrivate: true,
-        createdById: userId,
-        participants: {
-          create: [{ userId, role: 'ADMIN' }],
+    try {
+      conversation = await prisma.conversation.create({
+        data: {
+          type: 'SELF',
+          title: 'Saved Messages',
+          description: 'Your private space for study notes, links, and files.',
+          directKey,
+          isPrivate: true,
+          createdById: userId,
+          participants: {
+            create: [{ userId, role: 'ADMIN' }],
+          },
         },
-      },
-      include: conversationInclude,
-    });
+        include: conversationInclude,
+      });
+    } catch (err) {
+      if (typeof err === 'object' && err !== null && 'code' in err && (err as { code?: string }).code === 'P2002') {
+        conversation = await prisma.conversation.findUniqueOrThrow({
+          where: { directKey },
+          include: conversationInclude,
+        });
+      } else {
+        throw err;
+      }
+    }
   } else {
     await prisma.conversationParticipant.updateMany({
       where: { conversationId: conversation.id, userId },
@@ -232,20 +243,31 @@ conversationsRouter.post('/direct', async (req, res) => {
   });
 
   if (!conversation) {
-    conversation = await prisma.conversation.create({
-      data: {
-        type: 'DIRECT',
-        directKey,
-        createdById: userId,
-        participants: {
-          create: [
-            { userId, role: 'MEMBER' },
-            { userId: targetUserId, role: 'MEMBER' },
-          ],
+    try {
+      conversation = await prisma.conversation.create({
+        data: {
+          type: 'DIRECT',
+          directKey,
+          createdById: userId,
+          participants: {
+            create: [
+              { userId, role: 'MEMBER' },
+              { userId: targetUserId, role: 'MEMBER' },
+            ],
+          },
         },
-      },
-      include: conversationInclude,
-    });
+        include: conversationInclude,
+      });
+    } catch (err) {
+      if (typeof err === 'object' && err !== null && 'code' in err && (err as { code?: string }).code === 'P2002') {
+        conversation = await prisma.conversation.findUniqueOrThrow({
+          where: { directKey },
+          include: conversationInclude,
+        });
+      } else {
+        throw err;
+      }
+    }
   } else {
     // Reopen DM cleanly if previously archived or locally deleted
     await prisma.conversationParticipant.updateMany({

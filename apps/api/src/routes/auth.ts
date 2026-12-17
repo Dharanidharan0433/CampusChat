@@ -36,7 +36,13 @@ import { checkPasswordNotCompromised, hashPassword, verifyPassword } from '../li
 import { prisma } from '../lib/prisma.js';
 import { serializeSessionDevice, serializeUser } from '../lib/serializers.js';
 import { generateOtpCode, hashOtpCode, sendSmsOtp, verifyFirebasePhoneIdToken } from '../lib/sms.js';
-import { isUserVerificationSatisfied, isVerificationRequired, requireAuth } from '../middleware/auth.js';
+import {
+  invalidateAuthCacheForSession,
+  invalidateAuthCacheForUser,
+  isUserVerificationSatisfied,
+  isVerificationRequired,
+  requireAuth,
+} from '../middleware/auth.js';
 import { reconcileContactsForTargetUser } from '../services/contactsReconcile.js';
 import { getSocketServer } from '../services/messaging.js';
 
@@ -888,6 +894,7 @@ authRouter.post('/logout', async (req, res) => {
         where: { id: payload.sessionId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      invalidateAuthCacheForSession(payload.sessionId);
       getSocketServer()?.in(`session:${payload.sessionId}`).disconnectSockets(true);
     } catch {
       // Clear cookies regardless of expired/invalid token
@@ -900,6 +907,7 @@ authRouter.post('/logout', async (req, res) => {
         where: { id: payload.sessionId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      invalidateAuthCacheForSession(payload.sessionId);
       getSocketServer()?.in(`session:${payload.sessionId}`).disconnectSockets(true);
     } catch {
       // Ignore expired access token on logout
@@ -914,6 +922,7 @@ authRouter.post('/logout-all', requireAuth, async (req, res) => {
     where: { userId: req.user!.id, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  invalidateAuthCacheForUser(req.user!.id);
   getSocketServer()?.in(`user:${req.user!.id}`).disconnectSockets(true);
   clearAuthCookies(res);
   res.json({ ok: true });
@@ -944,6 +953,7 @@ authRouter.delete('/sessions/:id', requireAuth, async (req, res) => {
     where: { id: sessionId, userId: req.user!.id, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  invalidateAuthCacheForSession(sessionId);
   getSocketServer()?.in(`session:${sessionId}`).disconnectSockets(true);
   res.json({ ok: true });
 });
@@ -1149,6 +1159,7 @@ authRouter.post('/email/change/confirm', requireAuth, authLimiter, async (req, r
     data: { email: input.newEmail, emailVerifiedAt: new Date() },
   });
 
+  invalidateAuthCacheForUser(updated.id);
   await reconcileContactsForTargetUser(updated.id);
 
   res.json({ ok: true, user: serializeUser(updated, true) });
@@ -1325,6 +1336,7 @@ authRouter.post('/reset-password', authLimiter, async (req, res) => {
   ]);
 
   clearAuthCookies(res);
+  invalidateAuthCacheForUser(record.userId);
   getSocketServer()?.in(`user:${record.userId}`).disconnectSockets(true);
   res.json({ ok: true });
 });

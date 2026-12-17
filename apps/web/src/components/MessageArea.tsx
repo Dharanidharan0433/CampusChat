@@ -14,6 +14,7 @@ import {
   Info,
   Lightbulb,
   MessageSquare,
+  MoreVertical,
   Paperclip,
   Pencil,
   Pin,
@@ -131,17 +132,45 @@ export function MessageArea({
 
   const [showSearch, setShowSearch] = useState(false);
   const [composerEmojiOpen, setComposerEmojiOpen] = useState(false);
-  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
-  const [activeActionsFor, setActiveActionsFor] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    convId: string;
+    msg: MessageDTO;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [conversation?.id, messages.length, pendingMessages.length]);
+
+  const activeContextMenu =
+    contextMenu && conversation && contextMenu.convId === conversation.id ? contextMenu : null;
+
+  useEffect(() => {
+    if (!activeContextMenu) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeContextMenu]);
 
   if (!conversation) {
     return (
@@ -463,33 +492,49 @@ export function MessageArea({
 
                 <div
                   className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'} ${
-                    groupedWithPrev ? 'mt-0.5' : 'mt-3'
+                    groupedWithPrev ? 'mt-0.5' : 'mt-2.5'
                   } ${isSelected ? 'bg-blue-500/10 rounded-xl p-1' : ''}`}
                 >
-                  {!groupedWithPrev && (
-                    <div className={`flex items-center gap-2 mb-1 text-xs text-[var(--text-muted)] ${isMine ? 'flex-row-reverse' : ''}`}>
-                      <Avatar name={msg.sender.displayName} src={msg.sender.avatarUrl} size="xs" />
-                      <span className="font-semibold text-[var(--text-main)]">{msg.sender.displayName}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs font-medium">
-                        {msg.sender.academicRole}
-                      </span>
-                      <span>
-                        {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                      {msg.pinnedAt && (
-                        <span className="inline-flex items-center gap-0.5 text-xs text-[#2563EB] dark:text-blue-400 font-semibold">
-                          <Pin className="w-3 h-3" /> Pinned
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  {!groupedWithPrev &&
+                    ((conversation.type !== 'DIRECT' && conversation.type !== 'SELF' && !isMine) ||
+                      msg.pinnedAt) && (
+                      <div
+                        className={`flex items-center gap-1.5 mb-1 text-xs text-[var(--text-muted)] ${
+                          isMine ? 'flex-row-reverse' : ''
+                        }`}
+                      >
+                        {conversation.type !== 'DIRECT' && conversation.type !== 'SELF' && !isMine && (
+                          <>
+                            <Avatar name={msg.sender.displayName} src={msg.sender.avatarUrl} size="xs" />
+                            <span className="font-semibold text-[var(--text-main)]">
+                              {msg.sender.displayName}
+                            </span>
+                          </>
+                        )}
+                        {msg.pinnedAt && (
+                          <span className="inline-flex items-center gap-0.5 text-[11px] text-[#2563EB] dark:text-blue-400 font-semibold">
+                            <Pin className="w-3 h-3" /> Pinned
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                   <div
-                    onTouchStart={() => {
+                    onTouchStart={(e) => {
                       if (isDeleted) return;
+                      const touch = e.touches[0];
+                      const tx = touch?.clientX ?? 160;
+                      const ty = touch?.clientY ?? 240;
+                      const convId = conversation.id;
                       longPressTimerRef.current = window.setTimeout(() => {
-                        setActiveActionsFor((prevId) => (prevId === msg.id ? null : msg.id));
+                        setContextMenu({ convId, msg, x: tx, y: ty });
                       }, 450);
+                    }}
+                    onTouchMove={() => {
+                      if (longPressTimerRef.current) {
+                        clearTimeout(longPressTimerRef.current);
+                        longPressTimerRef.current = null;
+                      }
                     }}
                     onTouchEnd={() => {
                       if (longPressTimerRef.current) {
@@ -500,15 +545,38 @@ export function MessageArea({
                     onContextMenu={(e) => {
                       if (!isDeleted) {
                         e.preventDefault();
-                        setActiveActionsFor(msg.id);
+                        setContextMenu({ convId: conversation.id, msg, x: e.clientX, y: e.clientY });
                       }
                     }}
-                    className={`relative max-w-[85%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 text-base ${
+                    className={`relative max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug ${
                       isMine
                         ? 'bg-[#2563EB] text-white'
                         : 'surface-panel text-[var(--text-main)]'
                     }`}
                   >
+                    {!isDeleted && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setContextMenu((cur) =>
+                            cur?.msg.id === msg.id && cur.convId === conversation.id
+                              ? null
+                              : { convId: conversation.id, msg, x: rect.left, y: rect.bottom + 4 },
+                          );
+                        }}
+                        aria-label="Message actions"
+                        title="Message actions"
+                        className={`hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full surface-panel shadow-sm border border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--text-main)] absolute top-1 transition ${
+                          activeContextMenu?.msg.id === msg.id
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        } ${isMine ? '-left-8' : '-right-8'}`}
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     {msg.forwardedFromId && !isDeleted && (
                       <div className={`mb-1 text-xs italic opacity-85 flex items-center gap-1`}>
                         <Forward className="w-3 h-3" /> Forwarded
@@ -625,7 +693,8 @@ export function MessageArea({
                       </>
                     )}
 
-                    <div className="mt-1 flex items-center justify-end gap-1.5 text-xs opacity-85">
+                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] opacity-85">
+                      {copiedId === msg.id && <span className="font-semibold">Copied</span>}
                       {msg.editedAt && !isDeleted && <span>(edited)</span>}
                       <time dateTime={msg.createdAt}>
                         {new Date(msg.createdAt).toLocaleTimeString([], {
@@ -694,185 +763,6 @@ export function MessageArea({
                       })}
                     </div>
                   )}
-
-                  {/* Contextual Message Actions */}
-                  {!isDeleted && (
-                    <div
-                      className={`relative ${
-                        activeActionsFor === msg.id || selectedIds.length > 0
-                          ? 'opacity-100'
-                          : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
-                      } transition flex flex-wrap items-center gap-0.5 mt-1`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedIds((prevIds) =>
-                            prevIds.includes(msg.id)
-                              ? prevIds.filter((x) => x !== msg.id)
-                              : [...prevIds, msg.id],
-                          )
-                        }
-                        aria-label={isSelected ? 'Deselect message' : 'Select message'}
-                        title="Select"
-                        className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                      >
-                        {isSelected ? <CheckSquare className="w-3.5 h-3.5 text-[#2563EB]" /> : <Square className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReactionPickerFor(reactionPickerFor === msg.id ? null : msg.id)}
-                        aria-label="Add reaction"
-                        title="React"
-                        className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                      >
-                        <Smile className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReplyTo(msg)}
-                        aria-label="Reply"
-                        title="Reply"
-                        className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                      >
-                        <Reply className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenThread(msg)}
-                        aria-label="Open thread"
-                        title="Thread"
-                        className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                      </button>
-                      {msg.body && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await navigator.clipboard?.writeText(msg.body);
-                            setCopiedId(msg.id);
-                            setTimeout(() => setCopiedId((cur) => (cur === msg.id ? null : cur)), 1200);
-                          }}
-                          aria-label="Copy message"
-                          title={copiedId === msg.id ? 'Copied!' : 'Copy'}
-                          className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                        >
-                          {copiedId === msg.id ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void onToggleBookmark(msg)}
-                        aria-label={msg.isBookmarked ? 'Remove bookmark' : 'Bookmark message'}
-                        title="Star / Bookmark"
-                        className={`p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] ${
-                          msg.isBookmarked ? 'text-[#2563EB] dark:text-blue-400' : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        <Bookmark className="w-3.5 h-3.5" />
-                      </button>
-                      {onSaveAsKnowledge && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveActionsFor(null);
-                            onSaveAsKnowledge(msg);
-                          }}
-                          aria-label="Save to Library"
-                          title="Save to Library"
-                          className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[#2563EB] dark:text-blue-400"
-                        >
-                          <Lightbulb className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canPin && (
-                        <button
-                          type="button"
-                          onClick={() => void onTogglePin(msg)}
-                          aria-label={msg.pinnedAt ? 'Unpin message' : 'Pin message'}
-                          title={msg.pinnedAt ? 'Unpin' : 'Pin'}
-                          className={`p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] ${
-                            msg.pinnedAt ? 'text-[#2563EB] dark:text-blue-400' : 'text-[var(--text-muted)]'
-                          }`}
-                        >
-                          <Pin className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onOpenForward(msg)}
-                        aria-label="Forward message"
-                        title="Forward"
-                        className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                      >
-                        <Forward className="w-3.5 h-3.5" />
-                      </button>
-                      {(isMine || canManage) && onOpenMessageInfo && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenMessageInfo(msg)}
-                          aria-label="Message info"
-                          title="Delivery & read info"
-                          className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                        >
-                          <Info className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {isMine && msg.type === 'TEXT' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(msg.id);
-                            setEditingText(msg.body);
-                          }}
-                          aria-label="Edit message"
-                          title="Edit"
-                          className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setDeletePromptMsg({ msg, canEveryone: isMine || canManage })}
-                        aria-label="Delete message"
-                        title="Delete"
-                        className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-500"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                      {!isMine && (
-                        <button
-                          type="button"
-                          onClick={() => onReportMessage(msg)}
-                          aria-label="Report message"
-                          title="Report"
-                          className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded hover:bg-amber-500/15 text-amber-500"
-                        >
-                          <Flag className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-
-                      {reactionPickerFor === msg.id && (
-                        <div className="absolute bottom-9 left-0 z-20 surface-panel rounded-xl px-2 py-1 shadow-lg flex items-center gap-1">
-                          {QUICK_EMOJIS.map((emoji) => (
-                            <button
-                              key={emoji}
-                              type="button"
-                              onClick={() => {
-                                setReactionPickerFor(null);
-                                void onToggleReaction(msg.id, emoji);
-                              }}
-                              className="p-1.5 rounded hover:bg-[var(--bg-subtle)] text-base"
-                            >
-                              {emoji}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               </Fragment>
             );
@@ -905,6 +795,201 @@ export function MessageArea({
         ))}
         <div ref={bottomRef} />
       </div>
+
+      {/* Floating Message Context Menu (Right-click / 3-dot / Long-press) */}
+      {activeContextMenu && (() => {
+        const cm = activeContextMenu.msg;
+        const cmIsMine = cm.senderId === user?.id;
+        const cmSelected = selectedIds.includes(cm.id);
+        const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const viewportH = typeof window !== 'undefined' ? window.innerHeight : 768;
+        const menuLeft = Math.max(12, Math.min(activeContextMenu.x, viewportW - 236));
+        const menuTop = Math.max(12, Math.min(activeContextMenu.y, viewportH - 370));
+        return (
+          <div
+            ref={contextMenuRef}
+            role="menu"
+            aria-label="Message context menu"
+            style={{ top: menuTop, left: menuLeft }}
+            className="fixed z-50 w-56 surface-panel rounded-2xl border border-[var(--border-color)] shadow-2xl p-1.5 space-y-1"
+          >
+            <div className="flex items-center justify-between px-1 py-1 border-b border-[var(--border-color)]">
+              {QUICK_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void onToggleReaction(cm.id, emoji);
+                  }}
+                  aria-label={`React ${emoji}`}
+                  className="w-8 h-8 rounded-lg hover:bg-[var(--bg-subtle)] text-base flex items-center justify-center"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setReplyTo(cm);
+                setContextMenu(null);
+              }}
+              className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+            >
+              <Reply className="w-3.5 h-3.5 text-[var(--text-muted)]" /> Reply
+            </button>
+            {cm.body && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  await navigator.clipboard?.writeText(cm.body);
+                  setCopiedId(cm.id);
+                  setTimeout(() => setCopiedId((cur) => (cur === cm.id ? null : cur)), 1500);
+                  setContextMenu(null);
+                }}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <Copy className="w-3.5 h-3.5 text-[var(--text-muted)]" /> Copy text
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSelectedIds((prevIds) =>
+                  prevIds.includes(cm.id)
+                    ? prevIds.filter((x) => x !== cm.id)
+                    : [...prevIds, cm.id],
+                );
+                setContextMenu(null);
+              }}
+              className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+            >
+              {cmSelected ? (
+                <CheckSquare className="w-3.5 h-3.5 text-[#2563EB]" />
+              ) : (
+                <Square className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              )}{' '}
+              {cmSelected ? 'Deselect message' : 'Select message'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenThread(cm);
+                setContextMenu(null);
+              }}
+              className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-[var(--text-muted)]" /> Open thread
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenForward(cm);
+                setContextMenu(null);
+              }}
+              className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+            >
+              <Forward className="w-3.5 h-3.5 text-[var(--text-muted)]" /> Forward
+            </button>
+            {onSaveAsKnowledge && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onSaveAsKnowledge(cm);
+                  setContextMenu(null);
+                }}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#2563EB] dark:text-blue-400 hover:bg-[var(--bg-subtle)]"
+              >
+                <Lightbulb className="w-3.5 h-3.5" /> Save to Library
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void onToggleBookmark(cm);
+                setContextMenu(null);
+              }}
+              className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-[var(--text-muted)]" />{' '}
+              {cm.isBookmarked ? 'Remove bookmark' : 'Bookmark'}
+            </button>
+            {canPin && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void onTogglePin(cm);
+                  setContextMenu(null);
+                }}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <Pin className="w-3.5 h-3.5 text-[var(--text-muted)]" />{' '}
+                {cm.pinnedAt ? 'Unpin message' : 'Pin message'}
+              </button>
+            )}
+            {(cmIsMine || canManage) && onOpenMessageInfo && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onOpenMessageInfo(cm);
+                  setContextMenu(null);
+                }}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <Info className="w-3.5 h-3.5 text-[var(--text-muted)]" /> Message info
+              </button>
+            )}
+            {cmIsMine && cm.type === 'TEXT' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditingId(cm.id);
+                  setEditingText(cm.body);
+                  setContextMenu(null);
+                }}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)]" /> Edit message
+              </button>
+            )}
+            {!cmIsMine && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onReportMessage(cm);
+                  setContextMenu(null);
+                }}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-amber-600 hover:bg-amber-500/10"
+              >
+                <Flag className="w-3.5 h-3.5" /> Report message
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setDeletePromptMsg({ msg: cm, canEveryone: cmIsMine || canManage });
+                setContextMenu(null);
+              }}
+              className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete message
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Delete Scope Modal */}
       {deletePromptMsg && (

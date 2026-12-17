@@ -51,7 +51,7 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     return;
   }
 
-  // Prisma known unique/FK errors
+  // Prisma known unique/FK/transaction timeout errors
   if (typeof err === 'object' && err !== null && 'code' in err) {
     const prismaErr = err as { code?: string; meta?: { target?: string[] } };
     if (prismaErr.code === 'P2002') {
@@ -68,6 +68,24 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
         error: {
           code: 'NOT_FOUND',
           message: 'Requested record was not found',
+        },
+      });
+      return;
+    }
+    if (prismaErr.code === 'P2003') {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_REFERENCE',
+          message: 'Referenced record was not found or is no longer available.',
+        },
+      });
+      return;
+    }
+    if (prismaErr.code === 'P2028' || prismaErr.code === 'P2024') {
+      res.status(503).json({
+        error: {
+          code: 'DATABASE_TIMEOUT',
+          message: 'The server took too long to save your changes. Please try again.',
         },
       });
       return;

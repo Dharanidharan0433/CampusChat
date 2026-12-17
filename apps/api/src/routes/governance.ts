@@ -16,7 +16,11 @@ import { env } from '../config/env.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { publicUserSelect, serializeUser } from '../lib/serializers.js';
-import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
+import {
+  invalidateAuthCacheForUser,
+  requireAuth,
+  requireVerifiedEmail,
+} from '../middleware/auth.js';
 import { recordAuditLog } from '../services/audit.js';
 import { dispatchNotifications } from '../services/notifications.js';
 import { assertInstitutionAdmin, assertInstitutionMember } from '../services/permissions.js';
@@ -95,6 +99,7 @@ governanceRouter.post('/bootstrap-platform-admin', bootstrapLimiter, requireAuth
 
   // Automatically disable bootstrap token in memory after first provisioning to block replays.
   env.PLATFORM_ADMIN_BOOTSTRAP_TOKEN = '';
+  invalidateAuthCacheForUser(promoted.id);
 
   await recordAuditLog({
     actorId: promoted.id,
@@ -462,6 +467,8 @@ governanceRouter.patch('/institutions/:id/members/:targetUserId', async (req, re
     return next;
   });
 
+  invalidateAuthCacheForUser(req.params.targetUserId);
+
   await recordAuditLog({
     actorId: req.user!.id,
     institutionId: req.params.id,
@@ -605,6 +612,8 @@ governanceRouter.post('/faculty-requests/:requestId/review', async (req, res) =>
 
     return rev;
   });
+
+  invalidateAuthCacheForUser(reqRow.userId);
 
   await recordAuditLog({
     actorId: req.user!.id,

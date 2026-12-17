@@ -34,6 +34,15 @@ export function createApp() {
 
   app.set('trust proxy', 1);
 
+  const s3ConnectOrigins: string[] = [];
+  if (env.STORAGE_DRIVER === 's3' && env.S3_ENDPOINT) {
+    try {
+      s3ConnectOrigins.push(new URL(env.S3_ENDPOINT).origin);
+    } catch {
+      // Malformed S3_ENDPOINT is caught cleanly when storage is invoked
+    }
+  }
+
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -43,7 +52,7 @@ export function createApp() {
           scriptSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-          connectSrc: ["'self'", 'ws:', 'wss:', ...allowedOrigins],
+          connectSrc: ["'self'", 'ws:', 'wss:', 'blob:', ...allowedOrigins, ...s3ConnectOrigins],
           fontSrc: ["'self'", 'data:'],
           objectSrc: ["'none'"],
           frameAncestors: ["'none'"],

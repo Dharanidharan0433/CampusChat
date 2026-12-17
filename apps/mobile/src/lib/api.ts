@@ -1,5 +1,11 @@
 import Constants from 'expo-constants';
-import type { AttachmentDTO, PublicUserDTO } from '@mca/shared';
+import {
+  ALLOWED_UPLOAD_MIME_TYPES,
+  MAX_UPLOAD_BYTES,
+  resolveUploadMimeType,
+  type AttachmentDTO,
+  type PublicUserDTO,
+} from '@mca/shared';
 import {
   clearAuthTokens,
   getAccessToken,
@@ -146,6 +152,28 @@ export async function uploadMobileFile(params: {
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
 }): Promise<AttachmentDTO> {
+  if (params.sizeBytes <= 0) {
+    throw new MobileApiError('Selected file is empty.', 400, 'EMPTY_FILE');
+  }
+  if (params.sizeBytes > MAX_UPLOAD_BYTES) {
+    throw new MobileApiError(
+      `File exceeds the maximum limit of ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB.`,
+      413,
+      'FILE_TOO_LARGE',
+    );
+  }
+  const mimeType = resolveUploadMimeType(params.fileName, params.mimeType);
+  if (
+    !mimeType ||
+    !ALLOWED_UPLOAD_MIME_TYPES.includes(mimeType as (typeof ALLOWED_UPLOAD_MIME_TYPES)[number])
+  ) {
+    throw new MobileApiError(
+      'Unsupported file format. Supported: PDF, PNG, JPG, WEBP, GIF, DOCX, PPTX, XLSX, TXT, CSV, ZIP.',
+      400,
+      'UNSUPPORTED_FILE_TYPE',
+    );
+  }
+
   const presigned = await mobileFetch<{
     attachment: AttachmentDTO;
     uploadUrl: string;
@@ -156,7 +184,7 @@ export async function uploadMobileFile(params: {
     signal: params.signal,
     body: JSON.stringify({
       fileName: params.fileName,
-      mimeType: params.mimeType,
+      mimeType,
       sizeBytes: params.sizeBytes,
     }),
   });
@@ -164,50 +192,72 @@ export async function uploadMobileFile(params: {
   params.onProgress?.(10);
   const fileBlobRes = await fetch(params.uri, { signal: params.signal });
   const blob = await fileBlobRes.blob();
-  const token = presigned.driver === 'local' ? await getAccessToken() : null;
 
-  await new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', resolveMobileFileUrl(presigned.uploadUrl), true);
-    xhr.setRequestHeader('Content-Type', params.mimeType);
-    if (token && presigned.driver === 'local') xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    for (const [k, v] of Object.entries(presigned.uploadHeaders ?? {})) {
-      xhr.setRequestHeader(k, v);
-    }
-    xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable && evt.total > 0) {
-        params.onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+  const sendPut = async (url: string, bearerToken: string | null) => {
+    await new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url, true);
+      xhr.timeout = 120_000;
+      xhr.setRequestHeader('Content-Type', mimeType);
+      if (bearerToken) xhr.setRequestHeader('Authorization', `Bearer ${bearerToken}`);
+      for (const [k, v] of Object.entries(presigned.uploadHeaders ?? {})) {
+        xhr.setRequestHeader(k, v);
       }
-    };
-    const onAbort = () => xhr.abort();
-    params.signal?.addEventListener('abort', onAbort, { once: true });
-    xhr.onload = () => {
-      params.signal?.removeEventListener('abort', onAbort);
-      if (xhr.status >= 200 && xhr.status < 300) {
-        params.onProgress?.(100);
-        resolve();
-      } else {
-        reject(new MobileApiError('Failed to upload file bytes', xhr.status));
-      }
-    };
-    xhr.onerror = () => {
-      params.signal?.removeEventListener('abort', onAbort);
-      reject(new MobileApiError('Upload failed due to network error', 0));
-    };
-    xhr.onabort = () => {
-      params.signal?.removeEventListener('abort', onAbort);
-      reject(new MobileApiError('Upload cancelled', 0, 'UPLOAD_CANCELLED'));
-    };
-    xhr.send(blob);
-  });
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          params.onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+        }
+      };
+      const onAbort = () => xhr.abort();
+      params.signal?.addEventListener('abort', onAbort, { once: true });
+      xhr.onload = () => {
+        params.signal?.removeEventListener('abort', onAbort);
+        if (xhr.status >= 200 && xhr.status < 300) {
+          params.onProgress?.(100);
+          resolve();
+        } else {
+          reject(new MobileApiError('Failed to upload file bytes', xhr.status, 'UPLOAD_FAILED'));
+        }
+      };
+      xhr.onerror = () => {
+        params.signal?.removeEventListener('abort', onAbort);
+        reject(new MobileApiError('Upload failed due to network error', 0, 'NETWORK_ERROR'));
+      };
+      xhr.ontimeout = () => {
+        params.signal?.removeEventListener('abort', onAbort);
+        reject(new MobileApiError('Upload timed out', 0, 'UPLOAD_TIMEOUT'));
+      };
+      xhr.onabort = () => {
+        params.signal?.removeEventListener('abort', onAbort);
+        reject(new MobileApiError('Upload cancelled', 0, 'UPLOAD_CANCELLED'));
+      };
+      xhr.send(blob);
+    });
+  };
 
-  if (presigned.driver === 's3') {
+  if (presigned.driver !== 's3') {
+    const token = await getAccessToken();
+    await sendPut(resolveMobileFileUrl(presigned.uploadUrl), token);
+    return presigned.attachment;
+  }
+
+  try {
+    await sendPut(resolveMobileFileUrl(presigned.uploadUrl), null);
     const finalized = await mobileFetch<{ attachment: AttachmentDTO }>(
       `/api/v1/uploads/${presigned.attachment.id}/finalize`,
       { method: 'POST', signal: params.signal },
     );
     return finalized.attachment;
+  } catch (err) {
+    if (
+      err instanceof MobileApiError &&
+      err.code === 'NETWORK_ERROR' &&
+      !params.signal?.aborted
+    ) {
+      const token = await getAccessToken();
+      await sendPut(`${API_URL}/api/v1/uploads/relay/${presigned.attachment.id}`, token);
+      return presigned.attachment;
+    }
+    throw err;
   }
-
-  return presigned.attachment;
 }

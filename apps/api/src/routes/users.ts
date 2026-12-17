@@ -6,7 +6,12 @@ import { verifyPassword } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import { hashOtpCode } from '../lib/sms.js';
 import { publicUserSelect, serializeUser } from '../lib/serializers.js';
-import { isVerificationRequired, requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
+import {
+  invalidateAuthCacheForUser,
+  isVerificationRequired,
+  requireAuth,
+  requireVerifiedEmail,
+} from '../middleware/auth.js';
 import { reconcileContactsForTargetUser } from '../services/contactsReconcile.js';
 import { getSocketServer } from '../services/messaging.js';
 import { isBlockedBetween } from '../services/permissions.js';
@@ -277,6 +282,7 @@ usersRouter.patch('/me', async (req, res) => {
     await reconcileContactsForTargetUser(updated.id);
   }
 
+  invalidateAuthCacheForUser(updated.id);
   res.json({ user: serializeUser(updated, true, agg._sum.sizeBytes ?? 0) });
 });
 
@@ -316,6 +322,7 @@ usersRouter.delete('/me', async (req, res) => {
     await deleteStoredObject(att.storageKey);
   }
 
+  invalidateAuthCacheForUser(userId);
   getSocketServer()?.in(`user:${userId}`).disconnectSockets(true);
   await prisma.user.delete({ where: { id: userId } });
   clearAuthCookies(res);

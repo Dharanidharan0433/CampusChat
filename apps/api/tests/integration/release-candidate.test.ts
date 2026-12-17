@@ -1764,4 +1764,79 @@ describe('V5 Consumer Messaging, Phone OTP & Workspace Lifecycle', () => {
       process.env.REQUIRE_EMAIL_VERIFICATION = prevReqVer;
     }
   });
+
+  it('BUG-01 & BUG-02 regression: ordinary student creates Software engineering subject cleanly and upload relay validates MIME/signature and ownership', async () => {
+    const app = createApp();
+    const { resolveUploadMimeType } = await import('@mca/shared');
+    expect(resolveUploadMimeType('lecture-notes.docx', 'application/octet-stream')).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    expect(resolveUploadMimeType('slides.pptx', '')).toBe(
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    );
+
+    const owner = await registerBearer(app, {
+      email: 'v7_stu_a@gmail.com',
+      username: 'v7_stu_a',
+      displayName: 'V7 Student A',
+    });
+    const attacker = await registerBearer(app, {
+      email: 'v7_stu_b@gmail.com',
+      username: 'v7_stu_b',
+      displayName: 'V7 Student B',
+    });
+
+    // BUG-01: Create "Software engineering" with all optional fields omitted
+    const createSubRes = await request(app)
+      .post('/api/v1/communities')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        name: 'Software engineering',
+        subjectKind: 'PEER_STUDY',
+        category: 'COURSE',
+        visibility: 'PRIVATE',
+      })
+      .expect(201);
+    expect(createSubRes.body.community.name).toBe('Software engineering');
+    expect(createSubRes.body.community.myRole).toBe('OWNER');
+    expect(createSubRes.body.community.channels.length).toBeGreaterThanOrEqual(1);
+
+    // BUG-02: Same-origin relay route enforces uploader ownership & magic-byte validation
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+    const presignRes = await request(app)
+      .post('/api/v1/uploads/presign')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        fileName: 'syllabus.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: pdfBytes.length,
+      })
+      .expect(201);
+
+    // Attacker cannot relay into owner's attachment
+    await request(app)
+      .put(`/api/v1/uploads/relay/${presignRes.body.attachment.id}`)
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .set('Content-Type', 'application/pdf')
+      .send(pdfBytes)
+      .expect(404);
+
+    // Owner cannot smuggle mismatched EXE/text bytes as PDF
+    const fakePdf = Buffer.alloc(pdfBytes.length, 0x41);
+    await request(app)
+      .put(`/api/v1/uploads/relay/${presignRes.body.attachment.id}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .set('Content-Type', 'application/pdf')
+      .send(fakePdf)
+      .expect(400);
+
+    // Valid PDF upload via relay computes SHA-256 and succeeds
+    const relayOk = await request(app)
+      .put(`/api/v1/uploads/relay/${presignRes.body.attachment.id}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .set('Content-Type', 'application/pdf')
+      .send(pdfBytes)
+      .expect(200);
+    expect(relayOk.body.sha256Hash).toHaveLength(64);
+  });
 });

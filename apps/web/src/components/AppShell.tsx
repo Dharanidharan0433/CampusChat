@@ -88,6 +88,37 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (!cachedUpdated) {
         void queryClient.invalidateQueries({ queryKey: ['messages', message.conversationId] });
       }
+      let convFoundInCache = false;
+      queryClient.setQueriesData<{ conversations: Array<{ id: string; lastMessage: MessageDTO | null; lastMessageAt: string | null; unreadCount: number; pinnedAt: string | null }> }>(
+        { queryKey: ['conversations'] },
+        (prev) => {
+          if (!prev) return prev;
+          const idx = prev.conversations.findIndex((c) => c.id === message.conversationId);
+          if (idx === -1) return prev;
+          convFoundInCache = true;
+          const target = prev.conversations[idx]!;
+          const updated = {
+            ...target,
+            lastMessage: message,
+            lastMessageAt: message.createdAt,
+            unreadCount: message.senderId !== user.id ? target.unreadCount + 1 : target.unreadCount,
+          };
+          const remaining = prev.conversations.filter((c) => c.id !== message.conversationId);
+          const next = [updated, ...remaining];
+          next.sort((a, b) => {
+            const pinA = a.pinnedAt ? new Date(a.pinnedAt).getTime() : 0;
+            const pinB = b.pinnedAt ? new Date(b.pinnedAt).getTime() : 0;
+            if (pinA !== pinB) return pinB - pinA;
+            const timeA = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+            const timeB = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+            return timeB - timeA;
+          });
+          return { ...prev, conversations: next };
+        },
+      );
+      if (!convFoundInCache) {
+        void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      }
       if (message.senderId !== user.id) {
         socket.emit('message:delivered', {
           conversationId: message.conversationId,
@@ -95,7 +126,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         });
         void queryClient.invalidateQueries({ queryKey: ['notifications'] });
       }
-      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
     };
 
     const onMessageUpdated = ({ message }: { message: MessageDTO }) => {
@@ -285,6 +315,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             },
             (ack) => {
               if (ack.ok && ack.data) {
+                const delivered = ack.data.message;
+                queryClient.setQueryData<{ messages: MessageDTO[]; nextCursor: string | null }>(
+                  ['messages', pending.conversationId],
+                  (prev) => {
+                    if (!prev) return { messages: [delivered], nextCursor: null };
+                    if (prev.messages.some((m) => m.id === delivered.id)) return prev;
+                    return { ...prev, messages: [...prev.messages, delivered] };
+                  },
+                );
                 state.removePendingMessage(pending.conversationId, pending.clientTempId);
               }
             },

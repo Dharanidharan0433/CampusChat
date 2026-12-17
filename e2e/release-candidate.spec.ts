@@ -127,7 +127,7 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
     }
 
     // Start DM with Student Beta from Contacts
-    await pageA.getByRole('button', { name: 'Message' }).first().click();
+    await pageA.getByRole('button', { name: 'Start Chat' }).first().click();
     await expect(pageA).toHaveURL(/conversationId=/);
     await expect(pageA.getByText('Online now')).toBeVisible({ timeout: 10_000 });
     await pageA.getByLabel('Message input').fill('First rapid message');
@@ -236,7 +236,7 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
     await tab1.getByLabel('Full Name').fill(`Student Gamma ${suffix}`);
     await tab1.getByLabel('Email Address').fill(`gamma_${suffix}@meridian.edu`);
     await tab1.getByRole('button', { name: 'Save Contact' }).click();
-    await tab1.getByRole('button', { name: 'Message' }).first().click();
+    await tab1.getByRole('button', { name: 'Start Chat' }).first().click();
     await tab1.getByLabel('Message input').fill('Sent after cross-tab switch');
     await tab1.getByLabel('Send message').click();
 

@@ -237,18 +237,37 @@ export function MessagesWorkspace({
     );
   }, [olderMessages, messagesQuery.data?.messages]);
 
-  // Join conversation room & acknowledge read when opening a conversation
+  // Join conversation room (including after reconnect) & acknowledge read when opening a conversation
   useEffect(() => {
     if (!activeConvId) return;
     const socket = connectSocket();
-    socket.emit('conversation:join', { conversationId: activeConvId });
+    const joinRoom = () => {
+      socket.emit('conversation:join', { conversationId: activeConvId });
+    };
+    joinRoom();
+    socket.on('connect', joinRoom);
+
+    queryClient.setQueriesData<{ conversations: ConversationDTO[] }>(
+      { queryKey: ['conversations'] },
+      (prev) =>
+        prev
+          ? {
+              ...prev,
+              conversations: prev.conversations.map((c) =>
+                c.id === activeConvId ? { ...c, unreadCount: 0 } : c,
+              ),
+            }
+          : prev,
+    );
+
     void apiFetch(`/api/v1/conversations/${activeConvId}/read`, {
       method: 'POST',
       body: JSON.stringify({}),
-    }).then(() => {
-      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    });
+    }).catch(() => undefined);
+
+    return () => {
+      socket.off('connect', joinRoom);
+    };
   }, [activeConvId, queryClient]);
 
   const selectConversation = (id: string) => {
@@ -279,10 +298,11 @@ export function MessagesWorkspace({
     clientTempId?: string;
   }) {
     if (!activeConvId) return;
+    const convId = activeConvId;
     const clientTempId = payload.clientTempId ?? crypto.randomUUID();
     addPendingMessage({
       clientTempId,
-      conversationId: activeConvId,
+      conversationId: convId,
       body: payload.body,
       attachmentIds: payload.attachmentIds,
       replyToId: payload.replyToId,
@@ -290,36 +310,79 @@ export function MessagesWorkspace({
       createdAt: new Date().toISOString(),
     });
 
+    const reconcileSentMessage = (delivered: MessageDTO) => {
+      queryClient.setQueryData<{ messages: MessageDTO[]; nextCursor: string | null }>(
+        ['messages', convId],
+        (prev) => {
+          if (!prev) return { messages: [delivered], nextCursor: null };
+          if (prev.messages.some((m) => m.id === delivered.id)) return prev;
+          return { ...prev, messages: [...prev.messages, delivered] };
+        },
+      );
+      queryClient.setQueriesData<{ conversations: ConversationDTO[] }>(
+        { queryKey: ['conversations'] },
+        (prev) => {
+          if (!prev) return prev;
+          const idx = prev.conversations.findIndex((c) => c.id === convId);
+          if (idx === -1) return prev;
+          const updated = {
+            ...prev.conversations[idx]!,
+            lastMessage: delivered,
+            lastMessageAt: delivered.createdAt,
+            unreadCount: 0,
+          };
+          const remaining = prev.conversations.filter((c) => c.id !== convId);
+          const next = [updated, ...remaining];
+          next.sort((a, b) => {
+            const pinA = a.pinnedAt ? new Date(a.pinnedAt).getTime() : 0;
+            const pinB = b.pinnedAt ? new Date(b.pinnedAt).getTime() : 0;
+            if (pinA !== pinB) return pinB - pinA;
+            const timeA = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+            const timeB = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+            return timeB - timeA;
+          });
+          return { ...prev, conversations: next };
+        },
+      );
+      removePendingMessage(convId, clientTempId);
+    };
+
     const socket = connectSocket();
     try {
+      let deliveredMessage: MessageDTO | undefined;
       if (socket.connected) {
-        await new Promise<void>((resolve, reject) => {
+        deliveredMessage = await new Promise<MessageDTO | undefined>((resolve, reject) => {
           socket.emit(
             'message:send',
             {
-              conversationId: activeConvId,
+              conversationId: convId,
               body: payload.body,
               attachmentIds: payload.attachmentIds,
               replyToId: payload.replyToId,
               clientTempId,
             },
             (ack) => {
-              if (ack.ok) resolve();
+              if (ack.ok) resolve(ack.data?.message);
               else reject(new Error(ack.error || 'Failed to send'));
             },
           );
         });
       } else {
-        await apiFetch(`/api/v1/conversations/${activeConvId}/messages`, {
+        const res = await apiFetch<{ message: MessageDTO }>(`/api/v1/conversations/${convId}/messages`, {
           method: 'POST',
           body: JSON.stringify({ ...payload, clientTempId }),
         });
-        await queryClient.invalidateQueries({ queryKey: ['messages', activeConvId] });
+        deliveredMessage = res.message;
       }
-      removePendingMessage(activeConvId, clientTempId);
+
+      if (deliveredMessage) {
+        reconcileSentMessage(deliveredMessage);
+      } else {
+        removePendingMessage(convId, clientTempId);
+      }
     } catch (err) {
       markPendingFailed(
-        activeConvId,
+        convId,
         clientTempId,
         err instanceof Error ? err.message : 'Delivery failed',
       );
@@ -823,12 +886,24 @@ export function MessagesWorkspace({
             });
           }}
           onToggleBookmark={async (msg) => {
+            const nextBookmarked = !msg.isBookmarked;
+            queryClient.setQueryData<{ messages: MessageDTO[]; nextCursor: string | null }>(
+              ['messages', msg.conversationId],
+              (prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      messages: prev.messages.map((m) =>
+                        m.id === msg.id ? { ...m, isBookmarked: nextBookmarked } : m,
+                      ),
+                    }
+                  : prev,
+            );
             await apiFetch(`/api/v1/bookmarks/${msg.id}`, {
               method: msg.isBookmarked ? 'DELETE' : 'POST',
               ...(msg.isBookmarked ? {} : { body: JSON.stringify({}) }),
             });
-            await queryClient.invalidateQueries({ queryKey: ['messages', msg.conversationId] });
-            await queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+            void queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
           }}
           onOpenForward={(msg) => setForwardMsgId(msg.id)}
           onOpenThread={(msg) => setThreadMsg(msg)}

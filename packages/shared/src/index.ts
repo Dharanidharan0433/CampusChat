@@ -469,6 +469,48 @@ export const ALLOWED_UPLOAD_MIME_TYPES = [
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
+const EXTENSION_MIME_MAP: Record<string, (typeof ALLOWED_UPLOAD_MIME_TYPES)[number]> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.log': 'text/plain',
+  '.md': 'text/plain',
+  '.csv': 'text/csv',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.zip': 'application/zip',
+};
+
+export function resolveUploadMimeType(
+  fileName: string,
+  reportedMimeType?: string | null,
+): string | null {
+  const normalized = (reportedMimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (
+    normalized &&
+    normalized !== 'application/octet-stream' &&
+    ALLOWED_UPLOAD_MIME_TYPES.includes(normalized as (typeof ALLOWED_UPLOAD_MIME_TYPES)[number])
+  ) {
+    return normalized;
+  }
+  const dotIdx = fileName.lastIndexOf('.');
+  if (dotIdx !== -1) {
+    const ext = fileName.slice(dotIdx).toLowerCase();
+    if (EXTENSION_MIME_MAP[ext]) {
+      return EXTENSION_MIME_MAP[ext];
+    }
+  }
+  return normalized || null;
+}
+
 // ======================== AUTH & PROFILE SCHEMAS ========================
 
 export const PasswordSchema = z

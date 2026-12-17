@@ -410,9 +410,9 @@ function SubjectDirectory({
       {showCreate && (
         <CreateCommunityModal
           onClose={() => setShowCreate(false)}
-          onCreated={async (commId) => {
-            await queryClient.invalidateQueries({ queryKey: ['communities'] });
+          onCreated={(commId) => {
             onOpenSubject(commId);
+            void queryClient.invalidateQueries({ queryKey: ['communities'] });
           }}
         />
       )}
@@ -875,6 +875,8 @@ function SubjectResourcesTab({
   const [category, setCategory] = useState<ResourceCategory>('NOTES');
   const [unitId, setUnitId] = useState<string>(units[0]?.id ?? '');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [publishingResource, setPublishingResource] = useState(false);
   const [attachmentId, setAttachmentId] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [dupNotice, setDupNotice] = useState<string | null>(null);
@@ -894,8 +896,11 @@ function SubjectResourcesTab({
     if (!file) return;
     setError(null);
     setUploading(true);
+    setUploadProgress(0);
     try {
-      const uploaded = await uploadFileAttachment(file);
+      const uploaded = await uploadFileAttachment(file, {
+        onProgress: (pct) => setUploadProgress(pct),
+      });
       setAttachmentId(uploaded.id);
       setFileName(uploaded.originalName);
       if (!title) setTitle(file.name.replace(/\.[^.]+$/, ''));
@@ -903,17 +908,20 @@ function SubjectResourcesTab({
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setUploading(false);
+      e.target.value = '';
     }
   }
 
   async function handleCreateResource(e: FormEvent) {
     e.preventDefault();
+    if (publishingResource) return;
     if (!attachmentId) {
       setError('Please upload a file first.');
       return;
     }
     setError(null);
     setDupNotice(null);
+    setPublishingResource(true);
     try {
       const res = await apiFetch<{
         resource: StudyResourceDTO;
@@ -938,10 +946,13 @@ function SubjectResourcesTab({
       setDescription('');
       setAttachmentId(null);
       setFileName(null);
+      setUploadProgress(0);
       setShowUpload(false);
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not publish study material');
+    } finally {
+      setPublishingResource(false);
     }
   }
 
@@ -1098,17 +1109,37 @@ function SubjectResourcesTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold cursor-pointer hover:bg-[var(--bg-subtle)]">
                 <Upload className="w-3.5 h-3.5" />
-                <span>{uploading ? 'Uploading...' : fileName ?? 'Select PDF / Slides / Doc'}</span>
-                <input type="file" onChange={handleFileSelect} className="hidden" />
+                <span>
+                  {uploading
+                    ? `Uploading ${uploadProgress}%...`
+                    : fileName
+                      ? `Uploaded: ${fileName}`
+                      : 'Select PDF / Slides / Doc'}
+                </span>
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.zip"
+                  onChange={handleFileSelect}
+                  disabled={uploading}
+                  className="hidden"
+                />
               </label>
               <button
                 type="submit"
-                disabled={!attachmentId || uploading}
+                disabled={!attachmentId || uploading || publishingResource}
                 className="px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold disabled:opacity-50"
               >
-                Publish Resource
+                {publishingResource ? 'Publishing...' : 'Publish Resource'}
               </button>
             </div>
+            {uploading && (
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-[#2563EB] transition-all duration-150"
+                  style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                />
+              </div>
+            )}
           </form>
         )}
 

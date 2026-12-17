@@ -44,126 +44,127 @@ dashboardRouter.get('/', async (req, res) => {
   const joinedCommunityIds = memberships.map((m) => m.communityId);
   const partMap = new Map(participations.map((p) => [p.conversationId, p]));
 
-  const conversations = await prisma.conversation.findMany({
-    where: {
-      id: { in: participations.map((p) => p.conversationId) },
-      type: { in: ['DIRECT', 'GROUP'] },
-    },
-    orderBy: [{ lastMessageAt: 'desc' }, { createdAt: 'desc' }],
-    take: 25,
-    include: {
-      community: { select: { id: true, name: true } },
-      participants: { include: { user: { select: publicUserSelect } } },
-      messages: { take: 1, orderBy: { createdAt: 'desc' }, include: fullMessageInclude },
-    },
-  });
-
-  let totalUnreadMessages = 0;
-  const unreadById = new Map<string, number>();
-  for (const conv of conversations) {
-    const part = partMap.get(conv.id);
-    const lastReadAt = part?.lastReadAt ?? null;
-    const clearedAt = part?.clearedAt ?? null;
-    const after =
-      lastReadAt && clearedAt
-        ? lastReadAt > clearedAt
-          ? lastReadAt
-          : clearedAt
-        : lastReadAt || clearedAt;
-    const unreadRaw = await prisma.message.count({
-      where: {
-        conversationId: conv.id,
-        senderId: { not: userId },
-        deletedAt: null,
-        deletions: { none: { userId } },
-        ...(after ? { createdAt: { gt: after } } : {}),
-      },
-    });
-    const unread = unreadRaw === 0 && part?.markedUnread ? 1 : unreadRaw;
-    unreadById.set(conv.id, unread);
-    totalUnreadMessages += unread;
-  }
-
-  const serializedConvs = conversations.slice(0, 6).map((conv) =>
-    serializeConversation(conv, unreadById.get(conv.id) ?? 0, userId),
-  );
-
-  const joinedCommunities = joinedCommunityIds.length
-    ? await prisma.community.findMany({
-        where: { id: { in: joinedCommunityIds } },
-        orderBy: { createdAt: 'desc' },
-        include: {
-          _count: { select: { members: true } },
-          members: { where: { userId } },
-          channels: {
-            orderBy: { createdAt: 'asc' },
-            include: {
-              community: { select: { id: true, name: true } },
-              participants: { include: { user: { select: publicUserSelect } } },
-              messages: { take: 1, orderBy: { createdAt: 'desc' }, include: fullMessageInclude },
-            },
-          },
-        },
-      })
-    : [];
-
-  const announcementMessages = joinedCommunityIds.length
-    ? await prisma.message.findMany({
+  const [conversations, joinedCommunities, announcementMessages, upcomingEvents, recentResources] =
+    await Promise.all([
+      prisma.conversation.findMany({
         where: {
-          deletedAt: null,
-          conversation: {
-            communityId: { in: joinedCommunityIds },
-            isAnnouncementOnly: true,
-          },
+          id: { in: participations.map((p) => p.conversationId) },
+          type: { in: ['DIRECT', 'GROUP'] },
+        },
+        orderBy: [{ lastMessageAt: 'desc' }, { createdAt: 'desc' }],
+        take: 25,
+        include: {
+          community: { select: { id: true, name: true } },
+          participants: { include: { user: { select: publicUserSelect } } },
+          messages: { take: 1, orderBy: { createdAt: 'desc' }, include: fullMessageInclude },
+        },
+      }),
+      joinedCommunityIds.length
+        ? prisma.community.findMany({
+            where: { id: { in: joinedCommunityIds } },
+            orderBy: { createdAt: 'desc' },
+            include: {
+              _count: { select: { members: true } },
+              members: { where: { userId } },
+              channels: {
+                orderBy: { createdAt: 'asc' },
+                include: {
+                  community: { select: { id: true, name: true } },
+                  participants: { include: { user: { select: publicUserSelect } } },
+                  messages: { take: 1, orderBy: { createdAt: 'desc' }, include: fullMessageInclude },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      joinedCommunityIds.length
+        ? prisma.message.findMany({
+            where: {
+              deletedAt: null,
+              conversation: {
+                communityId: { in: joinedCommunityIds },
+                isAnnouncementOnly: true,
+              },
+            },
+            orderBy: [{ createdAt: 'desc' }],
+            take: 5,
+            include: {
+              ...fullMessageInclude,
+              conversation: {
+                select: { title: true, community: { select: { name: true } } },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      prisma.academicEvent.findMany({
+        where: {
+          startsAt: { gte: now },
+          OR: [
+            { communityId: null, createdById: userId },
+            ...(joinedCommunityIds.length > 0 ? [{ communityId: { in: joinedCommunityIds } }] : []),
+          ],
+        },
+        orderBy: { startsAt: 'asc' },
+        take: 6,
+        include: {
+          createdBy: { select: publicUserSelect },
+          community: { select: { id: true, name: true } },
+        },
+      }),
+      prisma.studyResource.findMany({
+        where: {
+          moderationStatus: 'APPROVED',
+          isOutdated: false,
+          OR: [
+            { communityId: null, uploaderId: userId },
+            ...(joinedCommunityIds.length > 0 ? [{ communityId: { in: joinedCommunityIds } }] : []),
+          ],
         },
         orderBy: { createdAt: 'desc' },
         take: 5,
         include: {
-          ...fullMessageInclude,
-          conversation: {
-            select: { title: true, community: { select: { name: true } } },
-          },
+          uploader: { select: publicUserSelect },
+          attachment: true,
+          community: { select: { id: true, name: true } },
+          unit: { select: { id: true, title: true } },
+          bookmarks: { where: { userId } },
+          readingProgresses: { where: { userId } },
+          feedbacks: true,
         },
-      })
-    : [];
+      }),
+    ]);
 
-  const upcomingEvents = await prisma.academicEvent.findMany({
-    where: {
-      startsAt: { gte: now },
-      OR: [
-        { communityId: null, createdById: userId },
-        ...(joinedCommunityIds.length > 0 ? [{ communityId: { in: joinedCommunityIds } }] : []),
-      ],
-    },
-    orderBy: { startsAt: 'asc' },
-    take: 6,
-    include: {
-      createdBy: { select: publicUserSelect },
-      community: { select: { id: true, name: true } },
-    },
-  });
+  const unreadCounts = await Promise.all(
+    conversations.map(async (conv) => {
+      const part = partMap.get(conv.id);
+      const lastReadAt = part?.lastReadAt ?? null;
+      const clearedAt = part?.clearedAt ?? null;
+      const after =
+        lastReadAt && clearedAt
+          ? lastReadAt > clearedAt
+            ? lastReadAt
+            : clearedAt
+          : lastReadAt || clearedAt;
+      const unreadRaw = await prisma.message.count({
+        where: {
+          conversationId: conv.id,
+          senderId: { not: userId },
+          deletedAt: null,
+          deletions: { none: { userId } },
+          ...(after ? { createdAt: { gt: after } } : {}),
+        },
+      });
+      const unread = unreadRaw === 0 && part?.markedUnread ? 1 : unreadRaw;
+      return [conv.id, unread] as const;
+    }),
+  );
 
-  const recentResources = await prisma.studyResource.findMany({
-    where: {
-      moderationStatus: 'APPROVED',
-      isOutdated: false,
-      OR: [
-        { communityId: null, uploaderId: userId },
-        ...(joinedCommunityIds.length > 0 ? [{ communityId: { in: joinedCommunityIds } }] : []),
-      ],
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 5,
-    include: {
-      uploader: { select: publicUserSelect },
-      attachment: true,
-      community: { select: { id: true, name: true } },
-      unit: { select: { id: true, title: true } },
-      bookmarks: { where: { userId } },
-      readingProgresses: { where: { userId } },
-      feedbacks: true,
-    },
-  });
+  const unreadById = new Map<string, number>(unreadCounts);
+  const totalUnreadMessages = unreadCounts.reduce((sum, [, count]) => sum + count, 0);
+
+  const serializedConvs = conversations.slice(0, 6).map((conv) =>
+    serializeConversation(conv, unreadById.get(conv.id) ?? 0, userId),
+  );
 
   res.json({
     totalUnreadMessages,

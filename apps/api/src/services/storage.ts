@@ -24,6 +24,8 @@ function getS3Client(): S3Client {
       region: env.S3_REGION || 'auto',
       endpoint: env.S3_ENDPOINT || undefined,
       forcePathStyle: env.S3_FORCE_PATH_STYLE || env.S3_ENDPOINT.includes('supabase.co'),
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: {
         accessKeyId: env.S3_ACCESS_KEY_ID,
         secretAccessKey: env.S3_SECRET_ACCESS_KEY,
@@ -59,9 +61,8 @@ export async function createPresignedUpload(params: {
       Bucket: env.S3_BUCKET,
       Key: params.storageKey,
       ContentType: params.mimeType,
-      ContentLength: params.sizeBytes,
     });
-    const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
+    const uploadUrl = await getSignedUrl(client, command, { expiresIn: 900 });
     return { uploadUrl, publicUrl: authorizedProxyUrl, driver: 's3' };
   }
 
@@ -162,6 +163,22 @@ export async function saveLocalUpload(storageKey: string, buffer: Buffer): Promi
   }
   await fs.mkdir(path.dirname(resolved), { recursive: true });
   await fs.writeFile(resolved, buffer);
+}
+
+export async function putS3ObjectBuffer(
+  storageKey: string,
+  mimeType: string,
+  buffer: Buffer,
+): Promise<void> {
+  const client = getS3Client();
+  await client.send(
+    new PutObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: storageKey,
+      ContentType: mimeType,
+      Body: buffer,
+    }),
+  );
 }
 
 export async function readLocalUploadPath(storageKey: string): Promise<string | null> {
