@@ -33,7 +33,7 @@ services:
       - key: STORAGE_DRIVER
         value: s3
       - key: S3_REGION
-        value: auto
+        sync: false
       - key: S3_FORCE_PATH_STYLE
         value: "true"
       - key: S3_BUCKET
