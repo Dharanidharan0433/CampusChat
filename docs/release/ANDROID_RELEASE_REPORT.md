@@ -2,7 +2,7 @@
 
 **Workspace:** `apps/mobile` (`@mca/mobile`)  
 **Package Identity:** `com.campuschat.mobile` (`scheme: "campuschat"`, `version: "2.0.0"`, `versionCode: 1`)  
-**Current Verification Status:** Bundler, TypeScript, Vitest, and Expo Doctor **PASS**; EAS cloud build & physical Android hardware runtime remain **BLOCKED** pending external Expo/Firebase credentials and physical device / Android SDK availability.
+**Current Verification Status:** Bundler, TypeScript, Vitest, and Expo Doctor **PASS**; EAS project linked (`33beb129-7d1f-45dd-b7b4-1851b16648a0`), Firebase `google-services.json` (`campuschat-mobile`) attached via EAS Secret File (`GOOGLE_SERVICES_JSON`), `preview` `.apk` cloud build **IN PROGRESS** ([`0ccab514-a0c6-4497-bbcd-0ab27423fa97`](https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/0ccab514-a0c6-4497-bbcd-0ab27423fa97)), and physical Android device testing remains `NOT TESTED`.
 
 ---
 
@@ -29,9 +29,9 @@
 | `@mca/mobile` `vitest run` (`src/lib/mobileClient.test.ts`) | **PASS (`3/3`)** | Tests token rotation, offline file verification, & state cleanup |
 | `npx --prefix apps/mobile expo-doctor` | **PASS (`20/20`)** | React 19 / TypeScript / Expo SDK dependencies valid |
 | `npm run build:mobile` (`expo export --platform android`) | **PASS** | Bundles `1452` modules (`4 MB` Hermes `.hbc` + `45` assets) |
-| **EAS APK Preview Build (`eas build -p android --profile preview`)** | **BLOCKED** | `npx eas whoami` -> unauthenticated (`Expo session: false`) |
-| **Push Notifications (`FCM V1`)** | **BLOCKED** | Requires dedicated Firebase `google-services.json` (`com.campuschat.mobile`) + EAS `projectId` (`eas init`) + FCM V1 Service Account JSON via `eas credentials` |
-| **Physical Android Device / Emulator Execution** | **NOT TESTED** | No `adb.exe` / Android SDK (`AppData\Local\Android\Sdk` missing) or attached device in local environment |
+| **EAS APK Preview Build (`eas build -p android --profile preview`)** | **IN PROGRESS** | Queued on Expo EAS (`buildId: 0ccab514-a0c6-4497-bbcd-0ab27423fa97`), `EXPO_PUBLIC_API_URL=https://campuschat-app.onrender.com`, Keystore generated |
+| **Push Notifications (`FCM V1`)** | **BLOCKED (Org Policy)** | `google-services.json` downloaded & uploaded to EAS (`GOOGLE_SERVICES_JSON`), FCM V1 API enabled on `campuschat-mobile`; Admin SDK private key creation blocked by GCP org policy `iam.disableServiceAccountKeyCreation` on `dharanidharan0433-org` |
+| **Physical Android Device / Emulator Execution** | **NOT TESTED** | Awaiting APK download completion + physical Android phone / `adb` |
 
 ---
 

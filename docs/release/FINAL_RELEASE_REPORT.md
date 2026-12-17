@@ -2,64 +2,62 @@
 
 **Repository:** `https://github.com/Dharanidharan0433/CampusChat` (`D:\Modern-Chat-Application`)  
 **Branch:** `enhancement/chat-v2`  
-**Latest CI Status:** Commit `b322e6d` passed GitHub Actions CI run [#50065141888](https://github.com/Dharanidharan0433/CampusChat/actions/runs/50065141888) (`completed` / `success`). Release deployment configured for strict **₹0 zero-domain stack** (`Render Free + Neon Free + Supabase Storage S3 + Brevo HTTPS API + Expo EAS Free`).  
+**Live Website & API URL:** `https://campuschat-app.onrender.com`  
+**Live Health Endpoint:** `https://campuschat-app.onrender.com/health`  
+**EAS Android APK Build Tracking:** `https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/0ccab514-a0c6-4497-bbcd-0ab27423fa97`
 
 ---
 
-## 1. Release Readiness Decisions (GO / NO-GO)
+## 1. Release Gate Decisions (`GO / NO-GO`)
 
-| Gate | Decision | Evidence-Based Justification |
+| Release Gate | Decision | Evidence-Based Justification |
 | :--- | :---: | :--- |
-| **Public Web Release** | **NO-GO (`BLOCKED`)** | Application code, security hardening, builds, `35/35` unit/integration tests, and `4/4` multi-context Playwright E2E tests **PASS**. Public release remains **BLOCKED** solely by external cloud account provisioning (Render, Neon PostgreSQL, Cloudflare R2, verified Resend domain or Render Starter SMTP). |
-| **Android Beta Release** | **NO-GO (`BLOCKED`)** | `expo-doctor` (`20/20`), TypeScript, Vitest (`3/3`), and Android Hermes export (`4 MB`) **PASS**, and mobile R2 upload / emulator URL / offline isolation fixes are implemented. Remaining blockers: unauthenticated Expo EAS CLI, unprovisioned Firebase Android FCM (`google-services.json`), and `NOT TESTED` physical Android device execution. |
-| **General Public Release** | **NO-GO (`BLOCKED`)** | Blocked by both gates above plus post-beta scaling/ops items in [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md) (`Redis` Socket/rate-limit store, Vite route code-splitting, and R2 signed-GET egress offload). |
+| **Public Web Release (Private / Closed Student Beta)** | **GO** | Public HTTPS app (`https://campuschat-app.onrender.com`), Neon PostgreSQL (`7` migrations), Brevo HTTPS OTP delivery (verified in Primary Inbox within ~10–20s), private Supabase S3 upload/finalize/download/delete, live 2-context WebSocket messaging + receipts + persistence, blocking, Private Library isolation, `DELETE /me`, and Linux CI all **PASS**. *(Free-tier constraints apply: Render 15-min idle sleep & Brevo 300/day free cap.)* |
+| **Android Beta Release** | **IN PROGRESS / NO-GO Until Hardware Test** | EAS `preview` APK build (`0ccab514-a0c6-4497-bbcd-0ab27423fa97`, connected to `https://campuschat-app.onrender.com` with `google-services.json` from Firebase `campuschat-mobile`) is triggered and building on Expo EAS, **but** APK artifact verification and physical Android hardware testing remain `NOT TESTED` / pending build completion, and FCM server push sending awaits GCP org policy override (`iam.disableServiceAccountKeyCreation`). |
+| **General Public Release** | **NO-GO** | Requires closing Android hardware testing + FCM push credentials, Redis horizontal scaling (`socket.io` + rate limits), R2/S3 signed-GET egress offload, Vite route code-splitting (`835.21 kB` chunk), and evaluating breaking `zod@4.x` migration (`GHSA-mrhx-c7xc-m3w5`). |
 
 ---
 
-## 2. Executive Summary (25 Required Status Points)
+## 2. Live Production Deployment & Infrastructure Summary
 
-1. **Overall Project Status:** **Engineering & Hardening `PASS` / Cloud & Mobile Release `BLOCKED` by External Provisioning.**
-2. **Features Verified:** Unified single signup & min-8 password policy, mandatory email OTP enforcement, anti-hijack pending-email update, JWT + rotating refresh sessions, E2E multi-context 1:1 & group chat, receipts, typing/presence, contacts deduplication & reconciliation, 4-tab Subject workspaces, Knowledge Cards, private Personal Library isolation, and upload/download lifecycle. See [FUNCTIONAL_VERIFICATION_MATRIX.md](./FUNCTIONAL_VERIFICATION_MATRIX.md).
-3. **Defects Discovered:** Missing prod env guards (`COOKIE_SECURE`, S3, Resend, `APP_ORIGIN`), mobile R2 upload sending `Authorization: Bearer` (`400 Bad Request`), Android hardcoded `10.0.2.2:4000` release URL, unauthenticated `/email/change-pending` overwrite risk, S3 uploads bypassing magic-byte/SHA-256 verification, missing R2 deletion cleanup on `DELETE /me` & `DELETE /resources/:id`, unresolvable non-community safety reports, private `StudyResource` doubt IDOR leak, unchecked `typing:stop` & missing Socket throttling, `bootstrap-platform-admin` missing `requireVerifiedEmail`, missing shutdown timeout & static `index.html` cache header, outdated `LegalPages.tsx`, and purple favicon mismatch.
-4. **Defects Corrected:** All **14 security, reliability, mobile-config, and legal-compliance defects** listed in [SECURITY_VERIFICATION.md](./SECURITY_VERIFICATION.md) and [ANDROID_RELEASE_REPORT.md](./ANDROID_RELEASE_REPORT.md) were fixed and verified cleanly.
-5. **Remaining Defects / Limitations:** Horizontal scaling requires Redis (`SEC-11`), express-proxied R2 downloads (`PERF-02`), `833.53 kB` single Vite JS chunk (`PERF-01`), and `10` production dependency advisories (`zod@3.25.76` breaking upgrade, CLI tools). See [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md).
-6. **Automated Test Results (`PASS`):**
-   - `npx prisma validate --schema=apps/api/prisma/schema.prisma`: **PASS**
-   - `npm run lint` (`eslint .`): **PASS**
-   - `npm run typecheck` (all 4 workspaces): **PASS**
-   - `npm run build` (`@mca/shared`, `@mca/api`, `@mca/web` -> `dist/assets/index-DXMaYhd0.js 835.21 kB`): **PASS**
-   - `npm run build:mobile` (`expo export --platform android` -> `1452` modules, `4 MB` `.hbc`): **PASS**
-   - `npm test`: **PASS (`35 / 35`)** — `@mca/shared` `5/5`, `@mca/api` `20/20`, `@mca/web` `7/7`, `@mca/mobile` `3/3`
-   - `npm run test:e2e`: **PASS (`4 / 4`)** in `37.0s` (`app.spec.ts`, `v6-mandatory.spec.ts`, `release-candidate.spec.ts`)
-   - `npx --prefix apps/mobile expo-doctor`: **PASS (`20 / 20`)**
-7. **Manual / Live Integration Checks:** Verified local `.env` Gmail SMTP connectivity live via `nodemailer.verify()` (`SMTP_VERIFY=OK`, zero secrets printed) and inspected multi-context Chromium Playwright flows cleanly. Live cloud smoke testing & real Android phone testing remain **NOT TESTED** / **BLOCKED**.
-8. **Security Audit Results:** `npm audit --omit=dev` = **`10`** (`0` Critical, `7` High, `3` Moderate — only `zod` runtime exposed, mitigated by `1mb` payload limit + schema bounds; `expo@58` downgrade via `--force` intentionally avoided). Full `npm audit` = **`13`** (adds 3 dev-only `vitest`/`tinypool` advisories). See [SECURITY_VERIFICATION.md](./SECURITY_VERIFICATION.md).
-9. **Production Website URL:** **BLOCKED** *(Not yet deployed — awaits external Render blueprint setup)*
-10. **Production API URL:** **BLOCKED** *(Not yet deployed)*
-11. **API Health Endpoint:** **PASS** locally (`GET /health` executes `SELECT 1`); **BLOCKED** publicly until Render deploy.
-12. **Database Deployment Status:** **PASS** on isolated local PostgreSQL (`7` Prisma migrations valid); Production Neon provisioning **BLOCKED**.
-13. **Object Storage Deployment Status:** S3/R2 signing, `/uploads/:id/finalize` magic-byte/SHA-256 check, mobile header fix, and `DeleteObjectCommand` cleanup implemented; Live Cloudflare R2 provisioning **BLOCKED**.
-14. **Real Email Verification Status:** Local `.env` Gmail SMTP `verify()` **PASS**; HTTPS **`EMAIL_DRIVER=brevo`** (`300/day` free, no domain required on Render Free) implemented & unit-tested; Live Brevo key & external student inbox OTP **BLOCKED** until Brevo dashboard sign-in.
-15. **Android APK Download / Build Tracking Link:** **BLOCKED** (`npx eas whoami` unauthenticated).
-16. **Native Device Testing Status:** **NOT TESTED** (no Android SDK/`adb` or physical device attached locally).
-17. **Push Notification Status:** **BLOCKED** (requires dedicated Firebase project `google-services.json`, `eas init`, and FCM V1 Service Account JSON).
-18. **GitHub Branch & Commit:** `enhancement/chat-v2` (previous commit `b322e6d` CI green; latest `brevo` + `S3_FORCE_PATH_STYLE` update pushed cleanly).
-19. **GitHub Actions CI Status:** `b322e6d` **PASS** (`https://github.com/Dharanidharan0433/CampusChat/actions/runs/50065141888`); follow-up workflow live on `https://github.com/Dharanidharan0433/CampusChat/actions`.
-20. **Pull Request / Merge Status:** **NOT MERGED** (`main` intentionally left untouched until CI + cloud provisioning + Android beta checks pass; PR link: `https://github.com/Dharanidharan0433/CampusChat/compare/main...enhancement/chat-v2`).
-21. **Actual & Estimated Monthly Infrastructure Costs:** **`₹0 / $0 per month`** (`Render Free + Neon Free + Supabase Free Storage S3 + Brevo Free + Expo EAS Free + Firebase Spark`) with **no purchased domain** and **no credit card required**. (Optional upgrade: `$7/mo` Render Starter eliminates 15-minute idle sleep; `~$10–$15/yr` domain eliminates free single-sender spam-filter risk.)
-22. **Screenshots:** Existing verified desktop & mobile Playwright screenshots preserved under `docs/screenshots/` (`01-landing-desktop.png` .. `15-mobile-library.png`, `after/`, `rc-*.png`).
-23. **External Blockers:** Missing authenticated sessions / credentials for Render, Neon PostgreSQL, Cloudflare R2, Custom Domain + Resend DNS (or Render Starter paid plan), Expo EAS, Firebase Android (`com.campuschat.mobile`), and physical Android device access.
-24. **Exact Remaining Manual Actions:** Follow the consolidated 5-step operator guide in [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md) and device checklist in [ANDROID_RELEASE_REPORT.md](./ANDROID_RELEASE_REPORT.md).
-25. **Total Execution Time:** ~50 minutes (within 120-minute budget; stopped cleanly at verified external credential boundary rather than fabricating cloud deployments or native test passes).
+| Component | Provider & Resource | Status | Verified Details |
+| :--- | :--- | :---: | :--- |
+| **Web + API + Socket.IO** | **Render Free** (`campuschat-app`, `srv-dchvb2s0916s73emdpag`) | **PASS (Live)** | `https://campuschat-app.onrender.com` (`SERVE_WEB_DIST=true`, `COOKIE_SECURE=true`, `/health` `200 OK`, `/chats` `Cache-Control: no-store`, CORS & unauth `401` enforced) |
+| **PostgreSQL Database** | **Neon Free** (`campuschat-prod` / `fragrant-hill-67189228`, `ap-southeast-1`, Postgres 17) | **PASS** | All `7` Prisma migrations applied cleanly via direct bypass (`scripts/prisma-deploy.mjs`); `opsflow` untouched |
+| **Private File Storage** | **Supabase Free S3** (`campuschat-storage` / `xwlxzdvuxfaobtqrfpfd`, `eu-west-1`, bucket `campuschat-private`, Public=OFF) | **PASS** | S3 CORS preflight `200`; live `presign` -> direct S3 `PUT` -> `/finalize` SHA-256 verification -> authenticated `/files/:key` download (`393,493` bytes match) -> unauth `401` -> delete cleanup all **PASS** (`APPU` untouched) |
+| **Transactional Email OTP** | **Brevo Free** (`300/day`, single-sender `dharanidharan0433@gmail.com` Verified, scoped key `campuschat-transactional`) | **PASS** | Mandatory 6-digit OTPs delivered to Gmail Primary Inbox in ~10–20s during live signup smoke tests |
+| **Android Build** | **Expo EAS Free** (`@dharan0433s-team/campuschat` / `33beb129-7d1f-45dd-b7b4-1851b16648a0`, Keystore generated) | **IN PROGRESS** | Build [`0ccab514-a0c6-4497-bbcd-0ab27423fa97`](https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/0ccab514-a0c6-4497-bbcd-0ab27423fa97) (`preview` APK, `EXPO_PUBLIC_API_URL=https://campuschat-app.onrender.com`, `GOOGLE_SERVICES_JSON` attached) |
+| **Push Notifications (FCM V1)** | **Firebase Spark** (`campuschat-mobile`, App ID `1:473604275148:android:bbed405e6d23eadbda3b69`) | **BLOCKED (Org Policy)** | `google-services.json` generated & uploaded to EAS; Admin SDK private key creation blocked by GCP org policy `iam.disableServiceAccountKeyCreation` on `dharanidharan0433-org` |
+| **Actual Monthly Cost** | All Free Tiers | **`₹0 / $0`** | Zero domain purchased, zero credit card added, zero paid plans enabled |
 
 ---
 
-## 3. Deliverables Index
+## 3. Live Production Smoke Test Results (Executed on `https://campuschat-app.onrender.com`)
 
-- [FINAL_RELEASE_REPORT.md](./FINAL_RELEASE_REPORT.md)
-- [FUNCTIONAL_VERIFICATION_MATRIX.md](./FUNCTIONAL_VERIFICATION_MATRIX.md)
-- [SECURITY_VERIFICATION.md](./SECURITY_VERIFICATION.md)
-- [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md)
-- [ANDROID_RELEASE_REPORT.md](./ANDROID_RELEASE_REPORT.md)
-- [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md)
-- Architecture & Cost Reference: [PRODUCTION_READINESS_AUDIT.md](../production/PRODUCTION_READINESS_AUDIT.md), [INFRASTRUCTURE_COST_ESTIMATE.md](../production/INFRASTRUCTURE_COST_ESTIMATE.md), [PRODUCTION_ENVIRONMENT_MATRIX.md](../production/PRODUCTION_ENVIRONMENT_MATRIX.md)
+- **Registration & Brevo Email OTP (`smokea`, `smokeb`, `s3live`):** `PASS` (pre-OTP `/chats` blocked cleanly; OTP landed in Gmail Primary Inbox in ~10–20s; `verify-otp` returned `200`).
+- **Contact Discovery, 1:1 Messaging & Receipts:** `PASS` (real-time delivery, typing indicator, `Sent -> Delivered -> Read` timestamps, bidirectional reply, and reload `F5` persistence).
+- **Group Chat:** `PASS` (`Smoke Study Group` creation + real-time delivery to User B).
+- **Supabase Private Storage Lifecycle (`s3live`):** `PASS` (`presign` `201` -> direct S3 `PUT` `200` -> `/finalize` `200` byte SHA-256 verified -> authorized download `200` (`393,493` bytes) -> unauthorized request `401` -> `DELETE /resources/:id` & `DELETE /me` cleanup `200`).
+- **Private Library & Block Privacy:** `PASS` (isolated personal notes across accounts; block/unblock verified).
+- **Mobile Browser Layout (`390x844`):** `PASS` (zero horizontal overflow).
+- **Cleanup:** All smoke accounts (`smokea`, `smokeb`, `s3live`) permanently deleted via `/api/v1/users/me` leaving Neon DB & Supabase storage clean.
+
+---
+
+## 4. Security Hardening & High-Severity Dependency Assessment
+
+- **Runtime Dependency Review (`npm audit --omit=dev` -> `10` advisories: `0` Critical, `7` High, `3` Moderate):**
+  - **`ws@8.21.3` (`GHSA-37g9-w4hg-h9qr`, High):** Verified via `npm ls ws engine.io-client --omit=dev` that Express/Socket.IO server ALREADY uses patched **`ws@8.23.1`**. The `8.21.3` copy resides strictly inside client-side `socket.io-client -> engine.io-client` (`apps/mobile`), where browsers and React Native Hermes execute native `WebSocket`, not Node `ws`. **Zero runtime exploitability on server, web, or APK.**
+  - **`prisma` CLI (`deepmerge-ts@7.1.5`, `effect@3.21.0`, High) & `expo@58.1.1` (`minimatch@10.2.6`, Moderate):** Build/CLI-time tooling only; never executed in Express request handlers or Hermes mobile runtime.
+  - **`zod@3.25.76` (`GHSA-mrhx-c7xc-m3w5`, High):** **Runtime exposed** (memory exhaustion validating oversized constrained collections). Upstream fix requires a breaking major jump to `zod@4.6.7`. Compensating controls in production: `express.json({ limit: '1mb' })` ([app.ts](file:///d:/Modern-Chat-Application/apps/api/src/app.ts#L78)), explicit array `.max()` schema caps, and REST/Socket rate limits. Schedule `zod@4.x` migration cleanly prior to General Public Release.
+
+---
+
+## 5. GitHub Branch, CI, & Next Manual Steps
+
+- **Branch:** `enhancement/chat-v2` (PR compare link: `https://github.com/Dharanidharan0433/CampusChat/compare/main...enhancement/chat-v2`; kept `main` unmerged until Android `.apk` device testing completes).
+- **CI History:** `b322e6d` (`#50065141888`), `fb6c0c6` (`#50070485211`), and `c47cb6c` (`#50075767182`) all passed GitHub Actions Linux CI; latest mobile/doc push runs against `e55d7c8`+.
+- **Remaining Manual Actions for Full Android Beta + Public Readiness:**
+  1. Download and install the `.apk` from EAS Build [`0ccab514-a0c6-4497-bbcd-0ab27423fa97`](https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/0ccab514-a0c6-4497-bbcd-0ab27423fa97) once its status reaches `FINISHED`, and test login/OTP, messaging, attachments, and offline mode on a physical Android phone.
+  2. *(For remote push notifications)* As GCP org admin for `dharanidharan0433-org`, relax `iam.disableServiceAccountKeyCreation` on `campuschat-mobile` -> download Admin SDK JSON -> upload via `npx eas credentials --platform android` (`Push Notifications FCM V1`).
+  3. *(Post-Beta scaling)* Add Redis (`socket.io` + rate-limiters + presence), R2/S3 signed-GET redirects, route-level Vite `React.lazy`, and evaluate `zod@4.x`.

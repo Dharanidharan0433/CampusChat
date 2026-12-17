@@ -50,9 +50,12 @@ npm run dev
 
 ---
 
-## Production Single-Origin Serving & Deployment
+## Production Single-Origin Serving & Live Deployment
 
-In production (`render.yaml`), `@mca/api` builds and serves the compiled React app (`apps/web/dist`), REST API (`/api/v1/*`), and Socket.IO (`/socket.io`) from a single origin (`SERVE_WEB_DIST=true`, `COOKIE_SECURE=true`, `REQUIRE_EMAIL_VERIFICATION=true`), backed by managed PostgreSQL (e.g., Neon), private S3/Cloudflare R2 storage (`STORAGE_DRIVER=s3`), and transactional email (`EMAIL_DRIVER=resend` on Render Free, or `smtp` on Render Starter+).
+- **Live Web & API (`Render Free`):** `https://campuschat-app.onrender.com` (Health: `https://campuschat-app.onrender.com/health`)
+- **Android Preview APK Build (`Expo EAS`):** [`0ccab514-a0c6-4497-bbcd-0ab27423fa97`](https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/0ccab514-a0c6-4497-bbcd-0ab27423fa97)
+
+In production (`render.yaml`), `@mca/api` builds and serves the compiled React app (`apps/web/dist`), REST API (`/api/v1/*`), and Socket.IO (`/socket.io`) from a single origin (`SERVE_WEB_DIST=true`, `COOKIE_SECURE=true`, `REQUIRE_EMAIL_VERIFICATION=true`), backed by **Neon PostgreSQL**, private **Supabase Storage S3** (`STORAGE_DRIVER=s3`, `S3_FORCE_PATH_STYLE=true`), and **Brevo HTTPS transactional email** (`EMAIL_DRIVER=brevo`, `300/day` free).
 
 See [`docs/release/DEPLOYMENT_GUIDE.md`](docs/release/DEPLOYMENT_GUIDE.md) and [`docs/release/FINAL_RELEASE_REPORT.md`](docs/release/FINAL_RELEASE_REPORT.md) for full provisioning steps and operational checklists.
 
