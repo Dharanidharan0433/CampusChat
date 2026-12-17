@@ -20,9 +20,55 @@ export async function sendEmail(email: OutboundEmail): Promise<void> {
 
   if (env.EMAIL_DRIVER === 'console') {
     throw new ServiceUnavailableError(
-      'Email verification delivery is not configured on this server (EMAIL_DRIVER=console cannot deliver inbox codes). Configure EMAIL_DRIVER=smtp or EMAIL_DRIVER=resend with valid credentials.',
+      'Email verification delivery is not configured on this server (EMAIL_DRIVER=console cannot deliver inbox codes). Configure EMAIL_DRIVER=brevo, resend, or smtp with valid credentials.',
       'EMAIL_PROVIDER_UNAVAILABLE',
     );
+  }
+
+  if (env.EMAIL_DRIVER === 'brevo') {
+    if (!env.BREVO_API_KEY) {
+      throw new ServiceUnavailableError(
+        'Email delivery is not configured (BREVO_API_KEY is missing).',
+        'EMAIL_PROVIDER_UNAVAILABLE',
+      );
+    }
+    const fromMatch = env.EMAIL_FROM.match(/^(.*?)<([^>]+)>$/);
+    const sender =
+      fromMatch && fromMatch[2]
+        ? { name: (fromMatch[1] ?? '').trim() || 'CampusChat', email: fromMatch[2].trim() }
+        : { name: 'CampusChat', email: env.EMAIL_FROM.trim() };
+    try {
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': env.BREVO_API_KEY,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender,
+          to: [{ email: email.to }],
+          subject: email.subject,
+          htmlContent: email.html,
+          textContent: email.text,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) {
+        const body = await response.text();
+        throw new ServiceUnavailableError(
+          `Email delivery failed (${response.status}): ${body.slice(0, 140)}`,
+          'EMAIL_DELIVERY_FAILED',
+        );
+      }
+    } catch (err) {
+      if (err instanceof ServiceUnavailableError) throw err;
+      throw new ServiceUnavailableError(
+        'Could not deliver verification email via Brevo. Check configuration and try again.',
+        'EMAIL_DELIVERY_FAILED',
+      );
+    }
+    return;
   }
 
   if (env.EMAIL_DRIVER === 'resend') {

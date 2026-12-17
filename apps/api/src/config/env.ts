@@ -43,11 +43,16 @@ const EnvSchema = z.object({
   S3_ENDPOINT: z.string().optional().default(''),
   S3_ACCESS_KEY_ID: z.string().optional().default(''),
   S3_SECRET_ACCESS_KEY: z.string().optional().default(''),
+  S3_FORCE_PATH_STYLE: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   S3_PUBLIC_BASE_URL: z.string().optional().default(''),
 
-  EMAIL_DRIVER: z.enum(['console', 'smtp', 'resend']).default('console'),
+  EMAIL_DRIVER: z.enum(['console', 'smtp', 'resend', 'brevo']).default('console'),
   EMAIL_FROM: z.string().default('noreply@campuschat.example'),
   RESEND_API_KEY: z.string().optional().default(''),
+  BREVO_API_KEY: z.string().optional().default(''),
   SMTP_HOST: z.string().optional().default(''),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_USER: z.string().optional().default(''),
@@ -105,6 +110,14 @@ if (raw.NODE_ENV === 'production') {
     }
     if (!raw.EMAIL_FROM || raw.EMAIL_FROM.includes('.example') || raw.EMAIL_FROM.endsWith('@resend.dev')) {
       throw new Error('Production EMAIL_DRIVER=resend requires a verified custom domain EMAIL_FROM');
+    }
+  }
+  if (raw.EMAIL_DRIVER === 'brevo') {
+    if (!raw.BREVO_API_KEY) {
+      throw new Error('Production EMAIL_DRIVER=brevo requires BREVO_API_KEY');
+    }
+    if (!raw.EMAIL_FROM || raw.EMAIL_FROM.includes('.example')) {
+      throw new Error('Production EMAIL_DRIVER=brevo requires a verified sender EMAIL_FROM');
     }
   }
   if (raw.EMAIL_DRIVER === 'smtp' && (!raw.SMTP_HOST || !raw.SMTP_USER || !raw.SMTP_PASS)) {

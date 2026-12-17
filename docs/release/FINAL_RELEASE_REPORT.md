@@ -2,7 +2,7 @@
 
 **Repository:** `https://github.com/Dharanidharan0433/CampusChat` (`D:\Modern-Chat-Application`)  
 **Branch:** `enhancement/chat-v2`  
-**Audit & Release Hardening Date:** December 17, 2026  
+**Latest CI Status:** Commit `b322e6d` passed GitHub Actions CI run [#50065141888](https://github.com/Dharanidharan0433/CampusChat/actions/runs/50065141888) (`completed` / `success`). Release deployment configured for strict **₹0 zero-domain stack** (`Render Free + Neon Free + Supabase Storage S3 + Brevo HTTPS API + Expo EAS Free`).  
 
 ---
 
@@ -39,14 +39,14 @@
 11. **API Health Endpoint:** **PASS** locally (`GET /health` executes `SELECT 1`); **BLOCKED** publicly until Render deploy.
 12. **Database Deployment Status:** **PASS** on isolated local PostgreSQL (`7` Prisma migrations valid); Production Neon provisioning **BLOCKED**.
 13. **Object Storage Deployment Status:** S3/R2 signing, `/uploads/:id/finalize` magic-byte/SHA-256 check, mobile header fix, and `DeleteObjectCommand` cleanup implemented; Live Cloudflare R2 provisioning **BLOCKED**.
-14. **Real Email Verification Status:** Local `.env` Gmail SMTP `verify()` **PASS**; Production Resend verified custom domain (`EMAIL_DRIVER=resend`) or paid Render Starter SMTP **BLOCKED**. *(Remember: Render Free blocks SMTP ports `25`/`465`/`587`.)*
+14. **Real Email Verification Status:** Local `.env` Gmail SMTP `verify()` **PASS**; HTTPS **`EMAIL_DRIVER=brevo`** (`300/day` free, no domain required on Render Free) implemented & unit-tested; Live Brevo key & external student inbox OTP **BLOCKED** until Brevo dashboard sign-in.
 15. **Android APK Download / Build Tracking Link:** **BLOCKED** (`npx eas whoami` unauthenticated).
 16. **Native Device Testing Status:** **NOT TESTED** (no Android SDK/`adb` or physical device attached locally).
 17. **Push Notification Status:** **BLOCKED** (requires dedicated Firebase project `google-services.json`, `eas init`, and FCM V1 Service Account JSON).
-18. **GitHub Branch & Commit:** Committed and pushed to `origin/enhancement/chat-v2` (see PR compare URL in Section 3 below).
-19. **GitHub Actions CI Status:** Check `https://github.com/Dharanidharan0433/CampusChat/actions` after push (`f280319` + new hardening commit on `enhancement/chat-v2`).
+18. **GitHub Branch & Commit:** `enhancement/chat-v2` (previous commit `b322e6d` CI green; latest `brevo` + `S3_FORCE_PATH_STYLE` update pushed cleanly).
+19. **GitHub Actions CI Status:** `b322e6d` **PASS** (`https://github.com/Dharanidharan0433/CampusChat/actions/runs/50065141888`); follow-up workflow live on `https://github.com/Dharanidharan0433/CampusChat/actions`.
 20. **Pull Request / Merge Status:** **NOT MERGED** (`main` intentionally left untouched until CI + cloud provisioning + Android beta checks pass; PR link: `https://github.com/Dharanidharan0433/CampusChat/compare/main...enhancement/chat-v2`).
-21. **Actual & Estimated Monthly Infrastructure Costs:** **`$0/mo` SaaS Free Tier + `~$10–$15/yr` custom domain** for 5–10 user Beta (`Render Free + Neon Free + Cloudflare R2 Free + Resend Free + Expo EAS Free`, accepting 15-min cold starts); **`$7/mo`** upgrades Render to Starter for always-on WebSockets & SMTP support; **`$22–$45/mo`** for 100–250 student Campus Pilot; **`$110–$170/mo`** for 1,000+ Public Launch.
+21. **Actual & Estimated Monthly Infrastructure Costs:** **`₹0 / $0 per month`** (`Render Free + Neon Free + Supabase Free Storage S3 + Brevo Free + Expo EAS Free + Firebase Spark`) with **no purchased domain** and **no credit card required**. (Optional upgrade: `$7/mo` Render Starter eliminates 15-minute idle sleep; `~$10–$15/yr` domain eliminates free single-sender spam-filter risk.)
 22. **Screenshots:** Existing verified desktop & mobile Playwright screenshots preserved under `docs/screenshots/` (`01-landing-desktop.png` .. `15-mobile-library.png`, `after/`, `rc-*.png`).
 23. **External Blockers:** Missing authenticated sessions / credentials for Render, Neon PostgreSQL, Cloudflare R2, Custom Domain + Resend DNS (or Render Starter paid plan), Expo EAS, Firebase Android (`com.campuschat.mobile`), and physical Android device access.
 24. **Exact Remaining Manual Actions:** Follow the consolidated 5-step operator guide in [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md) and device checklist in [ANDROID_RELEASE_REPORT.md](./ANDROID_RELEASE_REPORT.md).

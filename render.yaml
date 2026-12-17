@@ -2,7 +2,7 @@ services:
   - type: web
     name: campuschat-app
     runtime: node
-    plan: starter
+    plan: free
     rootDir: .
     buildCommand: npm ci --include=optional && npm run prisma:generate && npm run build
     startCommand: npm run prisma:deploy --workspace=@mca/api && npm run start --workspace=@mca/api
@@ -34,6 +34,8 @@ services:
         value: s3
       - key: S3_REGION
         value: auto
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
       - key: S3_BUCKET
         sync: false
       - key: S3_ENDPOINT
@@ -43,9 +45,11 @@ services:
       - key: S3_SECRET_ACCESS_KEY
         sync: false
       - key: EMAIL_DRIVER
-        value: resend
+        value: brevo
       - key: SMS_DRIVER
         value: disabled
+      - key: BREVO_API_KEY
+        sync: false
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM

@@ -35,7 +35,7 @@
 | **CSRF, CORS & Production Headers** | Helmet CSP, origin allowlist, `double-submit` `mca_csrf` + `Origin` verification; native Bearer exemptions only without browser cookies | **PASS** |
 | **Private File & Attachment Access** | Authorized `/api/v1/uploads/files/:key` proxy checks membership/blocklist even on 300s `?sig=` tokens; `S3_PUBLIC_BASE_URL` never exposed (`integration/api.test.ts`) | **PASS** *(local)* / **BLOCKED** *(live R2 creds)* |
 | **Cross-Tenant & Personal Library Privacy** | Multi-user negative API tests (`governance.test.ts`, `release-candidate.test.ts`, `v6-mandatory.spec.ts`) confirm 403/empty isolation across institutions, subjects, notes, & notifications | **PASS** |
-| **SMTP Transport Security (Operator `.env`)** | Verified live TLS + auth handshake (`nodemailer.verify()` -> `SMTP_VERIFY=OK` against `smtp.gmail.com:587`) without exposing secrets | **PASS** *(Render Free blocks port 587; Render Starter or Resend req'd for prod)* |
+| **SMTP / HTTPS Email Transport** | Verified live Gmail TLS + auth (`nodemailer.verify()` -> `SMTP_VERIFY=OK`) and mocked Brevo HTTPS v3 payload unit test (`security.test.ts`); Render Free blocks SMTP ports `25/465/587` so **`EMAIL_DRIVER=brevo`** (`300/day` HTTPS `:443`, ₹0 no-domain) is configured in `render.yaml` | **PASS** *(local + unit test)* / **BLOCKED** *(live Brevo API key pending)* |
 
 ---
 

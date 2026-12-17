@@ -23,6 +23,7 @@ function getS3Client(): S3Client {
     s3Client = new S3Client({
       region: env.S3_REGION || 'auto',
       endpoint: env.S3_ENDPOINT || undefined,
+      forcePathStyle: env.S3_FORCE_PATH_STYLE || env.S3_ENDPOINT.includes('supabase.co'),
       credentials: {
         accessKeyId: env.S3_ACCESS_KEY_ID,
         secretAccessKey: env.S3_SECRET_ACCESS_KEY,

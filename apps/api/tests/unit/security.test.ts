@@ -85,4 +85,55 @@ describe('Security primitives', () => {
       srv.close();
     }
   });
+
+  it('dispatches transactional OTP email via Brevo HTTPS API without SMTP ports', async () => {
+    const { sendEmail } = await import('../../src/lib/email.js');
+    const { env } = await import('../../src/config/env.js');
+
+    const prevEnv = env.NODE_ENV;
+    const prevDriver = env.EMAIL_DRIVER;
+    const prevKey = env.BREVO_API_KEY;
+    const prevFrom = env.EMAIL_FROM;
+    const prevFetch = globalThis.fetch;
+
+    let capturedUrl = '';
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody: Record<string, unknown> = {};
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedHeaders = (init?.headers as Record<string, string>) ?? {};
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ messageId: '<test-brevo-id>' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      env.NODE_ENV = 'development';
+      env.EMAIL_DRIVER = 'brevo';
+      env.BREVO_API_KEY = 'xkeysib-test-placeholder-key';
+      env.EMAIL_FROM = 'CampusChat <alerts@example.edu>';
+
+      await sendEmail({
+        to: 'student@example.com',
+        subject: 'Your OTP',
+        text: 'Code: 123456',
+        html: '<p>Code: 123456</p>',
+      });
+
+      expect(capturedUrl).toBe('https://api.brevo.com/v3/smtp/email');
+      expect(capturedHeaders['api-key']).toBe('xkeysib-test-placeholder-key');
+      expect(capturedBody.sender).toEqual({ name: 'CampusChat', email: 'alerts@example.edu' });
+      expect(capturedBody.to).toEqual([{ email: 'student@example.com' }]);
+      expect(capturedBody.subject).toBe('Your OTP');
+    } finally {
+      globalThis.fetch = prevFetch;
+      env.NODE_ENV = prevEnv;
+      env.EMAIL_DRIVER = prevDriver;
+      env.BREVO_API_KEY = prevKey;
+      env.EMAIL_FROM = prevFrom;
+    }
+  });
 });
