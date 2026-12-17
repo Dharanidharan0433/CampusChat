@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     rootDir: .
-    buildCommand: npm ci --include=optional && npm run prisma:generate && npm run build
+    buildCommand: npm ci --include=dev --include=optional && npm run prisma:generate && npm run build
     startCommand: npm run prisma:deploy --workspace=@mca/api && npm run start --workspace=@mca/api
     healthCheckPath: /health
     envVars:
