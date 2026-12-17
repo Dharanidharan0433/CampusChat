@@ -7,10 +7,12 @@ import {
   setAuthTokens,
 } from './authStorage';
 
+const devFallbackUrl = process.env.NODE_ENV === 'production' ? '' : 'http://10.0.2.2:4000';
+
 export const API_URL: string =
   process.env.EXPO_PUBLIC_API_URL ??
   (Constants.expoConfig?.extra?.apiUrl as string | undefined) ??
-  'http://10.0.2.2:4000';
+  devFallbackUrl;
 
 export class MobileApiError extends Error {
   status: number;
@@ -147,6 +149,7 @@ export async function uploadMobileFile(params: {
   const presigned = await mobileFetch<{
     attachment: AttachmentDTO;
     uploadUrl: string;
+    driver?: 'local' | 's3';
     uploadHeaders?: Record<string, string>;
   }>('/api/v1/uploads/presign', {
     method: 'POST',
@@ -161,13 +164,13 @@ export async function uploadMobileFile(params: {
   params.onProgress?.(10);
   const fileBlobRes = await fetch(params.uri, { signal: params.signal });
   const blob = await fileBlobRes.blob();
-  const token = await getAccessToken();
+  const token = presigned.driver === 'local' ? await getAccessToken() : null;
 
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', resolveMobileFileUrl(presigned.uploadUrl), true);
     xhr.setRequestHeader('Content-Type', params.mimeType);
-    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    if (token && presigned.driver === 'local') xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     for (const [k, v] of Object.entries(presigned.uploadHeaders ?? {})) {
       xhr.setRequestHeader(k, v);
     }
@@ -197,6 +200,14 @@ export async function uploadMobileFile(params: {
     };
     xhr.send(blob);
   });
+
+  if (presigned.driver === 's3') {
+    const finalized = await mobileFetch<{ attachment: AttachmentDTO }>(
+      `/api/v1/uploads/${presigned.attachment.id}/finalize`,
+      { method: 'POST', signal: params.signal },
+    );
+    return finalized.attachment;
+  }
 
   return presigned.attachment;
 }

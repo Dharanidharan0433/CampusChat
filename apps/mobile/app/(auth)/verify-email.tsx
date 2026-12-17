@@ -21,11 +21,12 @@ import { useMobileStore } from '../../src/stores/useMobileStore';
 
 export default function VerifyEmailScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ email?: string; masked?: string }>();
+  const params = useLocalSearchParams<{ email?: string; masked?: string; pendingToken?: string }>();
   const { user, setUser, colors } = useMobileStore();
 
   const [email, setEmail] = useState(params.email ?? user?.email ?? '');
   const [masked, setMasked] = useState(params.masked ?? params.email ?? user?.email ?? '');
+  const [pendingToken, setPendingToken] = useState(params.pendingToken ?? '');
   const [otpCode, setOtpCode] = useState('');
   const [cooldown, setCooldown] = useState(60);
   const [changingEmail, setChangingEmail] = useState(false);
@@ -101,10 +102,15 @@ export default function VerifyEmailScreen() {
     setBusy(true);
     try {
       const nextEmail = newEmailInput.trim().toLowerCase();
-      const res = await mobileFetch<{ maskedEmail?: string }>('/api/v1/auth/email/change-pending', {
+      const res = await mobileFetch<{ maskedEmail?: string; pendingToken?: string }>('/api/v1/auth/email/change-pending', {
         method: 'POST',
-        body: JSON.stringify({ currentEmail: email.trim().toLowerCase(), newEmail: nextEmail }),
+        body: JSON.stringify({
+          currentEmail: email.trim().toLowerCase(),
+          newEmail: nextEmail,
+          ...(pendingToken ? { pendingToken } : {}),
+        }),
       });
+      if (res.pendingToken) setPendingToken(res.pendingToken);
       setEmail(nextEmail);
       setMasked(res.maskedEmail ?? nextEmail);
       setChangingEmail(false);

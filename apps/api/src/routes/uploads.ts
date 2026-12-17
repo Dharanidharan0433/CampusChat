@@ -11,11 +11,13 @@ import {
   buildStorageKey,
   computeSha256Hex,
   createPresignedUpload,
+  deleteStoredObject,
   readLocalUploadPath,
   readS3ObjectStream,
   saveLocalUpload,
   signFileAccessToken,
   validateFileSignature,
+  verifyAndHashS3Object,
   verifyFileAccessToken,
 } from '../services/storage.js';
 
@@ -299,6 +301,39 @@ uploadsRouter.put(
     res.json({ attachment: serializeAttachment(updated), sha256Hash });
   },
 );
+
+// Verify & hash direct S3/R2 uploads after client presigned PUT completes
+uploadsRouter.post('/:id/finalize', requireAuth, requireVerifiedEmail, async (req, res) => {
+  const attachment = await prisma.attachment.findUnique({ where: { id: String(req.params.id) } });
+  if (!attachment || attachment.uploaderId !== req.user!.id) {
+    throw new NotFoundError('Upload target not found');
+  }
+  if (attachment.sha256Hash) {
+    res.json({ attachment: serializeAttachment(attachment), sha256Hash: attachment.sha256Hash });
+    return;
+  }
+  if (env.STORAGE_DRIVER !== 's3') {
+    res.json({ attachment: serializeAttachment(attachment), sha256Hash: attachment.sha256Hash });
+    return;
+  }
+
+  const verified = await verifyAndHashS3Object({
+    storageKey: attachment.storageKey,
+    mimeType: attachment.mimeType,
+    expectedSize: attachment.sizeBytes,
+  });
+  if (!verified.ok) {
+    await deleteStoredObject(attachment.storageKey);
+    await prisma.attachment.deleteMany({ where: { id: attachment.id, uploaderId: req.user!.id } });
+    throw new BadRequestError(verified.reason, 'INVALID_FILE_SIGNATURE');
+  }
+
+  const updated = await prisma.attachment.update({
+    where: { id: attachment.id },
+    data: { sha256Hash: verified.sha256Hash },
+  });
+  res.json({ attachment: serializeAttachment(updated), sha256Hash: verified.sha256Hash });
+});
 
 // Generate short-lived signed file URL (5 minute expiry) for authorized viewers
 uploadsRouter.get('/signed-url/:attachmentId', requireAuth, requireVerifiedEmail, async (req, res) => {

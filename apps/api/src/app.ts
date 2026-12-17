@@ -110,12 +110,24 @@ export function createApp() {
   const webDistDir = path.resolve(process.cwd(), '../web/dist');
   const indexHtmlPath = path.join(webDistDir, 'index.html');
   if (env.SERVE_WEB_DIST && fs.existsSync(indexHtmlPath)) {
-    app.use(express.static(webDistDir, { index: false }));
+    app.use(
+      express.static(webDistDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io')) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.sendFile(indexHtmlPath);
     });
   }

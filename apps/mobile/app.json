@@ -13,6 +13,11 @@
     },
     "android": {
       "package": "com.campuschat.mobile",
+      "versionCode": 1,
+      "permissions": [
+        "android.permission.READ_CONTACTS",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#18181B",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -28,8 +33,6 @@
       "expo-notifications",
       "expo-sharing"
     ],
-    "extra": {
-      "apiUrl": "http://10.0.2.2:4000"
-    }
+    "extra": {}
   }
 }

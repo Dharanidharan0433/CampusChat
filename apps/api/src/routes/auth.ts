@@ -65,6 +65,31 @@ export function maskEmailAddress(email: string): string {
   return `${local.slice(0, 2)}${'*'.repeat(Math.min(5, local.length - 2))}@${domain}`;
 }
 
+export function signPendingEmailToken(userId: string, email: string): string {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const payload = `${userId}:${email.toLowerCase()}:${exp}`;
+  const sig = crypto
+    .createHmac('sha256', env.JWT_ACCESS_SECRET)
+    .update(`pending_email:${payload}`)
+    .digest('hex');
+  return `${exp}.${sig}`;
+}
+
+function verifyPendingEmailToken(token: string, userId: string, email: string): boolean {
+  const dot = token.indexOf('.');
+  if (dot <= 0) return false;
+  const exp = Number(token.slice(0, dot));
+  const sig = token.slice(dot + 1);
+  if (!Number.isFinite(exp) || Math.floor(Date.now() / 1000) > exp || !sig) return false;
+  const expected = crypto
+    .createHmac('sha256', env.JWT_ACCESS_SECRET)
+    .update(`pending_email:${userId}:${email.toLowerCase()}:${exp}`)
+    .digest('hex');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 async function generateAvailableUsername(displayName: string): Promise<string> {
   const base =
     displayName
@@ -373,6 +398,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       requiresEmailVerification: true,
       maskedEmail: maskEmailAddress(user.email!),
       otpExpiresAt: otpInfo.expiresAt,
+      pendingToken: signPendingEmailToken(user.id, user.email!),
       user: serializeUser(user, true),
     });
     return;
@@ -455,6 +481,7 @@ authRouter.post('/login', authLimiter, async (req, res) => {
         requiresEmailVerification: true,
         email: user.email,
         maskedEmail: user.email ? maskEmailAddress(user.email) : undefined,
+        ...(user.email ? { pendingToken: signPendingEmailToken(user.id, user.email) } : {}),
         ...(otpExpiresAt ? { otpExpiresAt } : {}),
       },
     );
@@ -1004,7 +1031,7 @@ authRouter.post('/email/verify-otp', authLimiter, async (req, res) => {
   });
 });
 
-authRouter.post('/email/change-pending', authLimiter, async (req, res) => {
+authRouter.post('/email/change-pending', otpLimiter, async (req, res) => {
   const input = ChangePendingEmailSchema.parse(req.body);
   if (input.currentEmail === input.newEmail) {
     throw new BadRequestError('Enter a different email address');
@@ -1020,6 +1047,36 @@ authRouter.post('/email/change-pending', authLimiter, async (req, res) => {
   if (currentUser.emailVerifiedAt) {
     throw new BadRequestError('Verified accounts must change email from Account Settings', 'ALREADY_VERIFIED');
   }
+
+  const hasValidToken = Boolean(
+    input.pendingToken && verifyPendingEmailToken(input.pendingToken, currentUser.id, input.currentEmail),
+  );
+  const hasValidPassword = Boolean(
+    input.password && currentUser.passwordHash && (await verifyPassword(input.password, currentUser.passwordHash)),
+  );
+  if (!hasValidToken && !hasValidPassword) {
+    throw new UnauthorizedError(
+      'Verification session expired. Sign in again or enter your password to change this email.',
+      'PENDING_AUTH_REQUIRED',
+    );
+  }
+
+  if (env.NODE_ENV !== 'test') {
+    const cooldownSince = new Date(Date.now() - 60_000);
+    const recent = await prisma.otpChallenge.findFirst({
+      where: {
+        channel: 'EMAIL',
+        userId: currentUser.id,
+        purpose: 'VERIFY_EMAIL',
+        createdAt: { gt: cooldownSince },
+      },
+      select: { id: true },
+    });
+    if (recent) {
+      throw new AppError(429, 'Please wait 60 seconds before requesting another verification code.', 'OTP_COOLDOWN');
+    }
+  }
+
   if (taken) {
     throw new ConflictError('An account with this email already exists', 'EMAIL_TAKEN');
   }
@@ -1047,6 +1104,7 @@ authRouter.post('/email/change-pending', authLimiter, async (req, res) => {
     ok: true,
     maskedEmail: maskEmailAddress(input.newEmail),
     expiresAt: info.expiresAt,
+    pendingToken: signPendingEmailToken(updated.id, input.newEmail),
     user: serializeUser(updated, true),
   });
 });
@@ -1171,7 +1229,7 @@ authRouter.post('/verify-email', async (req, res) => {
   res.json({ ok: true });
 });
 
-authRouter.post('/resend-verification', requireAuth, authLimiter, async (req, res) => {
+authRouter.post('/resend-verification', requireAuth, otpLimiter, async (req, res) => {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id } });
   if (!user.email) {
     throw new BadRequestError('Add an email address on your profile first', 'NO_EMAIL_CONFIGURED');
@@ -1181,25 +1239,31 @@ authRouter.post('/resend-verification', requireAuth, authLimiter, async (req, re
     return;
   }
 
-  const rawToken = generateOpaqueToken(24);
-  await prisma.authToken.create({
-    data: {
-      userId: user.id,
-      type: 'VERIFY_EMAIL',
-      tokenHash: hashToken(rawToken),
-      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-    },
+  if (env.NODE_ENV !== 'test') {
+    const cooldownSince = new Date(Date.now() - 60_000);
+    const recent = await prisma.otpChallenge.findFirst({
+      where: {
+        channel: 'EMAIL',
+        email: user.email,
+        purpose: 'VERIFY_EMAIL',
+        createdAt: { gt: cooldownSince },
+      },
+      select: { id: true },
+    });
+    if (recent) {
+      throw new AppError(429, 'Please wait 60 seconds before requesting another verification code.', 'OTP_COOLDOWN');
+    }
+  }
+
+  const info = await issueEmailOtpChallenge({
+    email: user.email,
+    displayName: user.displayName,
+    purpose: 'VERIFY_EMAIL',
+    userId: user.id,
+    ipAddress: req.ip,
   });
 
-  const verifyUrl = `${env.APP_ORIGIN.split(',')[0]}/verify-email?token=${rawToken}`;
-  await sendEmail({
-    to: user.email,
-    subject: 'Verify your CampusChat email',
-    text: `Verify your email with token: ${rawToken}\nLink: ${verifyUrl}`,
-    html: `<p>Verify your email: <a href="${verifyUrl}">${verifyUrl}</a></p>`,
-  });
-
-  res.json({ ok: true });
+  res.json({ ok: true, expiresAt: info.expiresAt, maskedEmail: maskEmailAddress(user.email) });
 });
 
 authRouter.post('/forgot-password', authLimiter, async (req, res) => {

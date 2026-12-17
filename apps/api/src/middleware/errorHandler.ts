@@ -75,7 +75,9 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
   }
 
   if (env.NODE_ENV !== 'test') {
-    console.error('Unhandled API Error:', err);
+    const summary =
+      err instanceof Error ? `${err.name}: ${err.message}` : 'Unknown non-Error exception';
+    console.error('Unhandled API Error:', env.NODE_ENV === 'production' ? summary : err);
   }
 
   res.status(500).json({

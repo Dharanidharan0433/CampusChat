@@ -598,6 +598,8 @@ export const VerifyEmailOtpSchema = z.object({
 export const ChangePendingEmailSchema = z.object({
   currentEmail: z.string().trim().email().max(255).toLowerCase(),
   newEmail: z.string().trim().email().max(255).toLowerCase(),
+  password: z.string().min(1).max(128).optional(),
+  pendingToken: z.string().min(16).max(512).optional(),
 });
 
 export const RequestEmailChangeSchema = z.object({

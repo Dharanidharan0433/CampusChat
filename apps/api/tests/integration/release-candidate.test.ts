@@ -1216,12 +1216,23 @@ describe('V5 Consumer Messaging, Phone OTP & Workspace Lifecycle', () => {
         });
       expect(v6Reg.status).toBe(201);
       expect(v6Reg.body.requiresEmailVerification).toBe(true);
+      expect(v6Reg.body.pendingToken).toBeTruthy();
+
+      // Unauthenticated attacker without pendingToken or password cannot hijack pending email
+      await request(app)
+        .post('/api/v1/auth/email/change-pending')
+        .send({
+          currentEmail: `v6_old_${s}@gmail.com`,
+          newEmail: `hijack_${s}@gmail.com`,
+        })
+        .expect(401);
 
       const changePending = await request(app)
         .post('/api/v1/auth/email/change-pending')
         .send({
           currentEmail: `v6_old_${s}@gmail.com`,
           newEmail: `v6_new_${s}@gmail.com`,
+          pendingToken: v6Reg.body.pendingToken,
         });
       expect(changePending.status).toBe(200);
 
@@ -1708,6 +1719,47 @@ describe('V5 Consumer Messaging, Phone OTP & Workspace Lifecycle', () => {
       await request(app)
         .get(presign.body.attachment.url as string)
         .expect(401);
+
+      // 5. Private personal StudyResource cannot be linked into another user's subject doubt (SEC-09)
+      const privatePdf = await request(app)
+        .post('/api/v1/uploads/presign')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ fileName: 'secret-notes.pdf', mimeType: 'application/pdf', sizeBytes: 12 })
+        .expect(201);
+      await request(app)
+        .put(privatePdf.body.uploadUrl as string)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .set('Content-Type', 'application/pdf')
+        .send(Buffer.from('%PDF-1.4\n%%\n'))
+        .expect(200);
+      const privRes = await request(app)
+        .post('/api/v1/resources')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({
+          title: 'Private Secret Study Notes',
+          attachmentId: privatePdf.body.attachment.id,
+          category: 'NOTES',
+        })
+        .expect(201);
+      const subjRes = await request(app)
+        .post('/api/v1/communities')
+        .set('Authorization', `Bearer ${tokenB}`)
+        .send({ name: `IDOR Check Subject ${Date.now()}`, visibility: 'PRIVATE' })
+        .expect(201);
+      const testCommunityId = subjRes.body.community.id as string;
+      const unitId = subjRes.body.community.units?.[0]?.id as string | undefined;
+      await request(app)
+        .post('/api/v1/doubts')
+        .set('Authorization', `Bearer ${tokenB}`)
+        .send({
+          communityId: testCommunityId,
+          ...(unitId ? { unitId } : {}),
+          topic: 'Security',
+          title: 'IDOR attempt',
+          body: 'Trying to leak User A private note title',
+          resourceId: privRes.body.resource.id,
+        })
+        .expect(403);
     } finally {
       process.env.REQUIRE_EMAIL_VERIFICATION = prevReqVer;
     }

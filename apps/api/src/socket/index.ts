@@ -5,7 +5,7 @@ import {
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@mca/shared';
-import { allowedOrigins } from '../config/env.js';
+import { allowedOrigins, env } from '../config/env.js';
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from '../lib/jwt.js';
 import { isUserVerificationSatisfied, isVerificationRequired } from '../middleware/auth.js';
 import { prisma } from '../lib/prisma.js';
@@ -143,6 +143,20 @@ export function attachSocketServer(httpServer: HttpServer) {
 
   io.on('connection', (socket) => {
     const { userId, displayName, showOnlineStatus } = socket.data;
+    const eventWindowMs = 60_000;
+    const socketEventBuckets = new Map<string, { count: number; resetAt: number }>();
+    const allowSocketEvent = (bucketKey: string, limit: number): boolean => {
+      if (env.NODE_ENV === 'test') return true;
+      const now = Date.now();
+      const entry = socketEventBuckets.get(bucketKey);
+      if (!entry || now > entry.resetAt) {
+        socketEventBuckets.set(bucketKey, { count: 1, resetAt: now + eventWindowMs });
+        return true;
+      }
+      if (entry.count >= limit) return false;
+      entry.count += 1;
+      return true;
+    };
 
     // Register all event handlers synchronously before any async I/O so early client emits are never dropped
     socket.on('conversation:join', async ({ conversationId }, cb) => {
@@ -161,6 +175,10 @@ export function attachSocketServer(httpServer: HttpServer) {
 
     socket.on('message:send', async (payload, cb) => {
       try {
+        if (!allowSocketEvent('message:send', 90)) {
+          cb?.({ ok: false, error: 'Too many messages sent. Slow down briefly.' });
+          return;
+        }
         const parsed = SendMessageSchema.parse({
           body: payload.body,
           attachmentIds: payload.attachmentIds ?? [],
@@ -184,6 +202,7 @@ export function attachSocketServer(httpServer: HttpServer) {
 
     socket.on('typing:start', async ({ conversationId }) => {
       try {
+        if (!allowSocketEvent('typing', 120)) return;
         await assertConversationAccess(userId, conversationId, { requireWrite: true });
         socket.to(`conv:${conversationId}`).emit('typing:update', {
           conversationId,
@@ -196,17 +215,23 @@ export function attachSocketServer(httpServer: HttpServer) {
       }
     });
 
-    socket.on('typing:stop', ({ conversationId }) => {
-      socket.to(`conv:${conversationId}`).emit('typing:update', {
-        conversationId,
-        userId,
-        displayName,
-        isTyping: false,
-      });
+    socket.on('typing:stop', async ({ conversationId }) => {
+      try {
+        if (!allowSocketEvent('typing', 120)) return;
+        await assertConversationAccess(userId, conversationId);
+        socket.to(`conv:${conversationId}`).emit('typing:update', {
+          conversationId,
+          userId,
+          displayName,
+          isTyping: false,
+        });
+      } catch {
+        // Ignore unauthorized typing events
+      }
     });
 
     socket.on('message:delivered', async ({ conversationId, messageIds }) => {
-      if (!messageIds.length) return;
+      if (!messageIds.length || !allowSocketEvent('receipts', 180)) return;
       try {
         await assertConversationAccess(userId, conversationId);
         const now = new Date();
@@ -233,6 +258,7 @@ export function attachSocketServer(httpServer: HttpServer) {
 
     socket.on('message:read', async ({ conversationId, lastReadMessageId }) => {
       try {
+        if (!allowSocketEvent('receipts', 180)) return;
         const ctx = await assertConversationAccess(userId, conversationId);
         const now = new Date();
         await prisma.conversationParticipant.updateMany({

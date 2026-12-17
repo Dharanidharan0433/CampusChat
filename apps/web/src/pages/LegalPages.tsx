@@ -34,19 +34,25 @@ export function PrivacyPolicyPage() {
       <section>
         <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">1. Information We Collect</h2>
         <p>
-          CampusChat stores account registration details (name, username, academic email, academic role, optional institution, department, and graduation year), messages, attachments, study resources, and session metadata required to deliver secure real-time collaboration.
+          CampusChat stores the minimum account details needed to operate messaging and academic collaboration: full name, username, verified email address, optional phone number (normalized to E.164 for contacts when discoverable), profile photo, personal library items, messages, attachments, device push notification tokens, and session security logs (IP address and device summary).
         </p>
       </section>
       <section>
-        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">2. Cookies &amp; Session Security</h2>
+        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">2. Cookies, Native Storage &amp; Password Checks</h2>
         <p>
-          Your sign-in stays protected with secure browser cookies so your account remains safe across sessions without exposing credentials in page scripts.
+          Web sign-ins use HTTP-only security cookies and CSRF protection. Mobile sessions use platform SecureStore encrypted storage. Passwords are hashed with bcrypt, and leaked-password screening checks only an anonymous SHA-1 prefix when enabled, never exposing your plaintext password.
         </p>
       </section>
       <section>
-        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">3. Privacy Controls</h2>
+        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">3. Service Providers &amp; Private Storage</h2>
         <p>
-          You can disable online status broadcasting, restrict direct messages, block specific users, revoke individual active sessions, or log out across all devices from Settings.
+          Depending on deployment configuration, CampusChat processes data through cloud hosting, managed PostgreSQL, private S3/R2 object storage (with authorized access checks, never public bucket URLs), transactional email delivery for OTPs, and push notification relays. Private Library notes, flashcards, and bookmarks remain accessible only to your account.
+        </p>
+      </section>
+      <section>
+        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">4. Privacy Controls &amp; Account Deletion</h2>
+        <p>
+          You can control phone discoverability, online status visibility, read receipts, notification previews, blocked users, and active device sessions from Profile Settings. Deleting your account permanently removes your profile, personal data, sessions, and hosted uploads.
         </p>
       </section>
     </LegalShell>
@@ -57,21 +63,21 @@ export function TermsOfServicePage() {
   return (
     <LegalShell title="Terms of Service" updated="December 2026">
       <section>
-        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">1. Academic Conduct</h2>
+        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">1. Academic Conduct &amp; Safety</h2>
         <p>
-          CampusChat is intended for legitimate academic communication, coursework collaboration, and campus organization. Harassment, impersonation, spam, and distribution of malicious files are strictly prohibited.
+          CampusChat is built for personal and academic collaboration. Harassment, impersonation of faculty or institutions, unauthorized scraping, spam, and malware uploads are strictly prohibited and may result in account suspension.
         </p>
       </section>
       <section>
-        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">2. Uploaded Study Materials</h2>
+        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">2. Shared Study Materials &amp; Copyright</h2>
         <p>
-          Uploaders remain responsible for ensuring they have rights to share lecture notes, slides, and documents. Unsupported executable or active web formats are restricted for platform safety.
+          Uploaders remain responsible for holding permission to share uploaded PDFs, notes, slides, and documents. Executable binaries and unsafe active scripts are rejected. Suspected copyright violations or harmful content can be flagged via in-app reporting for administrator review and removal.
         </p>
       </section>
       <section>
-        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">3. Community Moderation</h2>
+        <h2 className="font-semibold text-base text-[var(--text-main)] mb-1">3. Subject Governance &amp; Account Responsibility</h2>
         <p>
-          Community owners, admins, and moderators may mute, remove members, or delete messages that violate course or campus guidelines.
+          Subject owners and administrators may manage members, approve or remove shared materials, and moderate discussions within their subjects. You remain responsible for safeguarding your password and active sessions.
         </p>
       </section>
     </LegalShell>

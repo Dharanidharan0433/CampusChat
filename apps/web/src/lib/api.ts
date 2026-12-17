@@ -174,6 +174,14 @@ export async function uploadFileAttachment(
     xhr.send(file);
   });
 
+  if (presign.driver === 's3') {
+    const finalized = await apiFetch<{ attachment: AttachmentDTO }>(
+      `/api/v1/uploads/${presign.attachment.id}/finalize`,
+      { method: 'POST', signal: options?.signal },
+    );
+    return finalized.attachment;
+  }
+
   return presign.attachment;
 }
 

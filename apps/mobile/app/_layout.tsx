@@ -8,7 +8,7 @@ import type { PublicUserDTO } from '@mca/shared';
 import { mobileFetch, MobileApiError } from '../src/lib/api';
 import { getAccessToken, getRefreshToken } from '../src/lib/authStorage';
 import { registerForCampusPushNotifications } from '../src/lib/notifications';
-import { listOutboundMessages, removeOutboundMessage } from '../src/lib/offlineDb';
+import { ensureAccountCacheIsolation, listOutboundMessages, removeOutboundMessage } from '../src/lib/offlineDb';
 import { connectMobileSocket, disconnectMobileSocket } from '../src/lib/socket';
 import { useMobileStore } from '../src/stores/useMobileStore';
 
@@ -59,6 +59,7 @@ function BootstrapShell() {
         if (access || refresh) {
           const res = await mobileFetch<{ user: PublicUserDTO }>('/api/v1/auth/me');
           if (active) {
+            await ensureAccountCacheIsolation(res.user.id).catch(() => undefined);
             setUser(res.user);
             const socket = await connectMobileSocket(res.user.id);
             socket?.on('connect', () => {

@@ -86,8 +86,32 @@ if (raw.NODE_ENV === 'production') {
   if (raw.JWT_REFRESH_SECRET.includes('replace-with') || raw.JWT_REFRESH_SECRET.length < 32) {
     throw new Error('Production JWT_REFRESH_SECRET must be a strong 32+ character secret');
   }
+  if (!raw.COOKIE_SECURE) {
+    throw new Error('Production COOKIE_SECURE must be true for HTTPS cookies');
+  }
+  const prodOrigins = raw.APP_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+  if (
+    prodOrigins.length === 0 ||
+    prodOrigins.some((o) => !o.startsWith('https://') || o.includes('localhost') || o.includes('127.0.0.1'))
+  ) {
+    throw new Error('Production APP_ORIGIN must specify non-localhost https:// origin(s)');
+  }
   if (raw.EMAIL_DRIVER === 'console') {
     throw new Error('Production EMAIL_DRIVER cannot be console; configure resend or smtp');
+  }
+  if (raw.EMAIL_DRIVER === 'resend') {
+    if (!raw.RESEND_API_KEY) {
+      throw new Error('Production EMAIL_DRIVER=resend requires RESEND_API_KEY');
+    }
+    if (!raw.EMAIL_FROM || raw.EMAIL_FROM.includes('.example') || raw.EMAIL_FROM.endsWith('@resend.dev')) {
+      throw new Error('Production EMAIL_DRIVER=resend requires a verified custom domain EMAIL_FROM');
+    }
+  }
+  if (raw.EMAIL_DRIVER === 'smtp' && (!raw.SMTP_HOST || !raw.SMTP_USER || !raw.SMTP_PASS)) {
+    throw new Error('Production EMAIL_DRIVER=smtp requires SMTP_HOST, SMTP_USER, and SMTP_PASS');
+  }
+  if (raw.STORAGE_DRIVER === 's3' && (!raw.S3_BUCKET || !raw.S3_ACCESS_KEY_ID || !raw.S3_SECRET_ACCESS_KEY)) {
+    throw new Error('Production STORAGE_DRIVER=s3 requires S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY');
   }
   if (raw.SMS_DRIVER === 'console') {
     throw new Error('Production SMS_DRIVER cannot be console; configure disabled, msg91, twilio, webhook, or firebase');

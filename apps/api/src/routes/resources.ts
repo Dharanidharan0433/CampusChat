@@ -15,6 +15,7 @@ import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import { recordAuditLog } from '../services/audit.js';
 import { dispatchNotifications } from '../services/notifications.js';
 import { assertCommunityMember, COMMUNITY_MANAGER_ROLES } from '../services/permissions.js';
+import { deleteStoredObject } from '../services/storage.js';
 
 export const resourcesRouter = Router();
 resourcesRouter.use(requireAuth, requireVerifiedEmail);
@@ -548,7 +549,10 @@ resourcesRouter.put('/:id/progress', async (req, res) => {
 
 resourcesRouter.delete('/:id', async (req, res) => {
   const userId = req.user!.id;
-  const resource = await prisma.studyResource.findUnique({ where: { id: req.params.id } });
+  const resource = await prisma.studyResource.findUnique({
+    where: { id: req.params.id },
+    include: { attachment: { select: { id: true, storageKey: true } } },
+  });
   if (!resource) throw new NotFoundError('Study resource not found');
 
   let allowed = resource.uploaderId === userId;
@@ -563,5 +567,18 @@ resourcesRouter.delete('/:id', async (req, res) => {
   if (!allowed) throw new ForbiddenError('You do not have permission to remove this resource');
 
   await prisma.studyResource.delete({ where: { id: resource.id } });
+
+  // Clean up Attachment & stored file if nothing else references it
+  if (resource.attachmentId && resource.attachment) {
+    const [otherResources, linkedMsg, linkedAnn] = await Promise.all([
+      prisma.studyResource.count({ where: { attachmentId: resource.attachmentId } }),
+      prisma.message.count({ where: { attachments: { some: { id: resource.attachmentId } } } }),
+      prisma.subjectAnnouncement.count({ where: { attachmentId: resource.attachmentId } }),
+    ]);
+    if (otherResources === 0 && linkedMsg === 0 && linkedAnn === 0) {
+      await prisma.attachment.deleteMany({ where: { id: resource.attachmentId } });
+      await deleteStoredObject(resource.attachment.storageKey);
+    }
+  }
   res.json({ ok: true });
 });

@@ -1,39 +1,45 @@
-# CampusChat (Modern Chat Application V2)
+# CampusChat (Modern Chat Application)
 
-An academic communication and real-time collaboration platform designed for college and university students, faculty members, project teams, and campus clubs.
+**Connect. Collaborate. Learn.**  
+CampusChat is a consumer-grade, mobile-first academic communication and collaborative learning platform built for college and university students, faculty members, study groups, and independent learners.
+
+---
 
 ## Architecture & Tech Stack
 
-- **Frontend (`apps/web`)**: React 19, TypeScript, Vite, Tailwind CSS, React Router, TanStack Query, Zustand, Socket.IO Client, Lucide Icons
-- **Backend (`apps/api`)**: Node.js, Express, Socket.IO, Prisma ORM, PostgreSQL, JWT (short-lived access + rotating refresh sessions in HTTP-only cookies), `bcryptjs`, Double-Submit CSRF + Origin protection, Helmet, Rate Limiting, S3/R2 presigned uploads (with local disk fallback)
-- **Shared (`packages/shared`)**: Zod validation schemas, TypeScript DTOs, and Socket.IO event contracts
-- **Testing & CI**: Vitest, Supertest, React Testing Library, Playwright, GitHub Actions
+- **Web App (`apps/web`)**: React 19, TypeScript, Vite, Tailwind CSS, React Router, TanStack Query, Zustand, Socket.IO Client, Lucide Icons
+- **Android Mobile App (`apps/mobile`)**: React Native, Expo Router, TypeScript, TanStack Query, Zustand, Socket.IO Client, `expo-secure-store`, `expo-sqlite`, `expo-notifications`, `expo-file-system`
+- **Backend API (`apps/api`)**: Node.js, Express, Socket.IO, Prisma ORM, PostgreSQL, JWT (15m access + 14d rotating refresh sessions with reuse-attack family revocation), `bcryptjs`, Double-Submit CSRF + Origin validation, Helmet, Rate Limiting, Private S3/Cloudflare R2 presigned uploads + post-upload validation (with local disk dev fallback)
+- **Shared Contracts (`packages/shared`)**: Zod validation schemas, TypeScript DTOs, and Socket.IO event contracts
+- **Testing & CI**: Vitest, Supertest (PostgreSQL integration), React Testing Library, Playwright E2E, Expo Doctor, GitHub Actions
+
+---
 
 ## Core Features
 
-- **Secure Auth & Account Recovery**: Register, login, email verification, forgot/reset password, HTTP-only JWT cookies (no tokens in `localStorage`), refresh token rotation with reuse-attack revocation, active session management, and CSRF protection.
-- **Academic Profiles & Directory**: Student, Faculty, Staff, and Alumni roles, institution, department, graduation year, bio, and user search.
-- **Real-Time Messaging**: 1:1 direct messages, group chats, typing indicators, online presence, delivery & read receipts, reply quotes, edit/delete, and cursor-paginated persistent history.
-- **Academic Communities & Channels**: Public/private hubs (Courses, Clubs, Project Teams, Departments), invite codes, public/private/announcement-only channels, and RBAC (`OWNER`, `ADMIN`, `MODERATOR`, `MEMBER`).
-- **Study Material Sharing**: Presigned uploads for PDFs, slides, docs, spreadsheets, archives, and images with MIME allowlists and safe download headers.
-- **Safety, Search & Themes**: User blocking, content/user reporting, community mute/kick, message search, in-app notifications, responsive mobile/desktop UI, and dark/light themes.
+- **Unified Registration & Mandatory Email OTP**: Single registration form (name, email, country-coded phone number, password `>= 8` chars with breached-password screening), CSPRNG 6-digit email OTP verification enforced across REST & Socket.IO, password recovery, HTTP-only cookies (Web), SecureStore Bearer sessions (Android), and multi-device session revocation.
+- **Personal & Group Messaging**: Real-time 1:1 and group chats, typing indicators, privacy-scoped online/last-seen presence, genuine sent/delivered/read receipts, reply quotes, forwarding, reactions, edit/delete (for me / for everyone), pin/mute/archive/mark-unread, polls, offline queuing/reconnection, and Shareable/Revocable Group Invites.
+- **Private Contacts & Safety**: E.164 phone normalization, privacy-respecting registered contact matching (`phoneDiscoverable`), contact requests, invite links, blocking/unblocking, and audited moderation reporting.
+- **Simplified Subject Workspaces & Study Collaboration**: Four-tab subject workspaces (`Chat`, `Materials`, `Updates`, `Doubts`), unit-wise file sharing with SHA-256 duplicate detection, PDF page-linked doubts with accepted answers, Chat-to-Knowledge conversion, and private Personal Library (folders, notes, bookmarks, flashcards, revision checklists, and offline downloads).
 
-## Local Setup (No Docker Required)
+---
 
-Prerequisites: Node.js 20+, npm 10+, and local PostgreSQL (e.g., PostgreSQL 18 running on `localhost:5432`).
+## Local Development Setup (No Docker Required)
+
+Prerequisites: **Node.js `24.12.0`**, **npm `11.6.2`**, and local **PostgreSQL** (e.g. PostgreSQL 18 on `localhost:5432`).
 
 ```bash
-# 1. Install dependencies
-npm install
+# 1. Install dependencies (including platform optional binaries)
+npm ci --include=optional
 
-# 2. Copy environment template and set your PostgreSQL password
+# 2. Copy environment template and configure PostgreSQL & optional SMTP/R2 settings
 cp .env.example .env
 
-# 3. Create PostgreSQL databases (example using psql)
+# 3. Create PostgreSQL databases
 # CREATE DATABASE modern_chat_v2;
 # CREATE DATABASE modern_chat_test;
 
-# 4. Generate Prisma client, apply version-controlled migrations, and seed sample academic data (dev only)
+# 4. Generate Prisma client, apply migrations, and optionally seed dev data
 npm run prisma:generate
 npx prisma migrate deploy --schema=apps/api/prisma/schema.prisma
 npm run prisma:seed
@@ -42,9 +48,15 @@ npm run prisma:seed
 npm run dev
 ```
 
-## Production Single-Origin Serving
+---
 
-In production (`render.yaml`), the Express server builds and serves the compiled React app (`apps/web/dist`), REST API (`/api/v1/*`), and Socket.IO (`/socket.io`) from a single origin (`SERVE_WEB_DIST=true`, `REQUIRE_EMAIL_VERIFICATION=true`).
+## Production Single-Origin Serving & Deployment
+
+In production (`render.yaml`), `@mca/api` builds and serves the compiled React app (`apps/web/dist`), REST API (`/api/v1/*`), and Socket.IO (`/socket.io`) from a single origin (`SERVE_WEB_DIST=true`, `COOKIE_SECURE=true`, `REQUIRE_EMAIL_VERIFICATION=true`), backed by managed PostgreSQL (e.g., Neon), private S3/Cloudflare R2 storage (`STORAGE_DRIVER=s3`), and transactional email (`EMAIL_DRIVER=resend` on Render Free, or `smtp` on Render Starter+).
+
+See [`docs/release/DEPLOYMENT_GUIDE.md`](docs/release/DEPLOYMENT_GUIDE.md) and [`docs/release/FINAL_RELEASE_REPORT.md`](docs/release/FINAL_RELEASE_REPORT.md) for full provisioning steps and operational checklists.
+
+---
 
 ## Verification Commands
 
@@ -52,6 +64,9 @@ In production (`render.yaml`), the Express server builds and serves the compiled
 npm run lint
 npm run typecheck
 npm run build
+npm run build:mobile
 npm test
 npm run test:e2e
+npx --prefix apps/mobile expo-doctor
+npm audit --omit=dev
 ```

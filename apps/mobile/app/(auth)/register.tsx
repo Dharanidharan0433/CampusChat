@@ -102,6 +102,7 @@ export default function RegisterScreen() {
       const res = await mobileFetch<{
         requiresEmailVerification?: boolean;
         maskedEmail?: string;
+        pendingToken?: string;
         user: PublicUserDTO;
         accessToken?: string;
         refreshToken?: string;
@@ -131,6 +132,7 @@ export default function RegisterScreen() {
         params: {
           email: email.trim().toLowerCase(),
           masked: res.maskedEmail ?? email.trim().toLowerCase(),
+          ...(res.pendingToken ? { pendingToken: res.pendingToken } : {}),
         },
       });
     } catch (err) {

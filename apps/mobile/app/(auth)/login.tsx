@@ -72,9 +72,15 @@ export default function LoginScreen() {
             ? err.details.email
             : email.trim().toLowerCase();
         const masked = typeof err.details?.maskedEmail === 'string' ? err.details.maskedEmail : '';
+        const pendingToken =
+          typeof err.details?.pendingToken === 'string' ? err.details.pendingToken : '';
         router.push({
           pathname: '/(auth)/verify-email',
-          params: { email: targetEmail, ...(masked ? { masked } : {}) },
+          params: {
+            email: targetEmail,
+            ...(masked ? { masked } : {}),
+            ...(pendingToken ? { pendingToken } : {}),
+          },
         });
         return;
       }

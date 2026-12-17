@@ -14,8 +14,15 @@ server.listen(env.PORT, () => {
 
 async function shutdown(signal: string) {
   console.info(`Received ${signal}, shutting down gracefully...`);
+  const forceExitTimer = setTimeout(() => {
+    console.warn('Graceful shutdown timed out; forcing exit');
+    process.exit(1);
+  }, 10_000);
+  forceExitTimer.unref();
+
   io.close();
   server.close(async () => {
+    clearTimeout(forceExitTimer);
     await prisma.$disconnect();
     process.exit(0);
   });

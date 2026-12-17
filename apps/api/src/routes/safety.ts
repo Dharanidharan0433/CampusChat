@@ -87,7 +87,8 @@ safetyRouter.post('/reports', async (req, res) => {
 
 safetyRouter.get('/reports', async (req, res) => {
   const userId = req.user!.id;
-  // Return reports submitted by user or targeting communities the user moderates
+  const isPlatAdmin = req.user!.platformRole === 'PLATFORM_ADMIN';
+  // Return reports submitted by user, targeting communities the user moderates, or all reports for PLATFORM_ADMIN
   const managedMemberships = await prisma.communityMember.findMany({
     where: { userId, status: 'ACTIVE', role: { in: COMMUNITY_MANAGER_ROLES } },
     select: { communityId: true },
@@ -95,17 +96,19 @@ safetyRouter.get('/reports', async (req, res) => {
   const managedIds = managedMemberships.map((m) => m.communityId);
 
   const reports = await prisma.report.findMany({
-    where: {
-      OR: [
-        { reporterId: userId },
-        ...(managedIds.length > 0
-          ? [
-              { targetCommunityId: { in: managedIds } },
-              { targetMessage: { conversation: { communityId: { in: managedIds } } } },
-            ]
-          : []),
-      ],
-    },
+    where: isPlatAdmin
+      ? undefined
+      : {
+          OR: [
+            { reporterId: userId },
+            ...(managedIds.length > 0
+              ? [
+                  { targetCommunityId: { in: managedIds } },
+                  { targetMessage: { conversation: { communityId: { in: managedIds } } } },
+                ]
+              : []),
+          ],
+        },
     orderBy: { createdAt: 'desc' },
     take: 50,
     include: {
@@ -125,17 +128,20 @@ safetyRouter.patch('/reports/:id', async (req, res) => {
   });
   if (!report) throw new NotFoundError('Report not found');
 
+  const isPlatAdmin = req.user!.platformRole === 'PLATFORM_ADMIN';
   const communityId =
     report.targetCommunityId ?? report.targetMessage?.conversation.communityId ?? null;
   if (!communityId) {
-    throw new ForbiddenError('Only community moderators can resolve community-scoped reports');
-  }
-
-  const member = await prisma.communityMember.findUnique({
-    where: { communityId_userId: { communityId, userId: req.user!.id } },
-  });
-  if (!member || member.status !== 'ACTIVE' || !COMMUNITY_MANAGER_ROLES.includes(member.role)) {
-    throw new ForbiddenError('Moderator privileges required');
+    if (!isPlatAdmin) {
+      throw new ForbiddenError('Only Platform Administrators can resolve non-community safety reports');
+    }
+  } else if (!isPlatAdmin) {
+    const member = await prisma.communityMember.findUnique({
+      where: { communityId_userId: { communityId, userId: req.user!.id } },
+    });
+    if (!member || member.status !== 'ACTIVE' || !COMMUNITY_MANAGER_ROLES.includes(member.role)) {
+      throw new ForbiddenError('Moderator privileges required');
+    }
   }
 
   const updated = await prisma.report.update({
@@ -145,7 +151,7 @@ safetyRouter.patch('/reports/:id', async (req, res) => {
 
   await recordAuditLog({
     actorId: req.user!.id,
-    communityId,
+    ...(communityId ? { communityId } : {}),
     action: 'REPORT_MODERATED',
     targetType: 'REPORT',
     targetId: report.id,

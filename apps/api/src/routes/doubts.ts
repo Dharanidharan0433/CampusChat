@@ -90,8 +90,8 @@ doubtsRouter.post('/', async (req, res) => {
   if (input.resourceId) {
     const resource = await prisma.studyResource.findUnique({ where: { id: input.resourceId } });
     if (!resource) throw new NotFoundError('Referenced resource not found');
-    if (resource.communityId && resource.communityId !== input.communityId) {
-      throw new ForbiddenError('Resource belongs to a different subject community');
+    if (resource.communityId !== input.communityId) {
+      throw new ForbiddenError('Resource does not belong to this subject community');
     }
   }
 

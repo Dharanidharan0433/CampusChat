@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { CopyObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env.js';
 
@@ -128,18 +135,28 @@ export async function validateFileSignature(mimeType: string, buffer: Buffer): P
         buffer[3] === 0xe0
       );
     case 'text/plain':
-    case 'text/csv':
+    case 'text/csv': {
       // Disallow NUL bytes (binary disguise) and active HTML/SVG tags in text files
       if (buffer.includes(0x00)) return false;
+      const head = buffer.subarray(0, 512).toString('utf8').toLowerCase();
+      if (head.includes('<script') || head.includes('<svg')) return false;
       return true;
+    }
     default:
       return false;
   }
 }
 
+function isInsideUploadDir(resolvedPath: string): boolean {
+  const normalizedRoot = LOCAL_UPLOAD_DIR.endsWith(path.sep)
+    ? LOCAL_UPLOAD_DIR
+    : `${LOCAL_UPLOAD_DIR}${path.sep}`;
+  return resolvedPath.startsWith(normalizedRoot);
+}
+
 export async function saveLocalUpload(storageKey: string, buffer: Buffer): Promise<void> {
   const resolved = path.resolve(LOCAL_UPLOAD_DIR, storageKey);
-  if (!resolved.startsWith(LOCAL_UPLOAD_DIR)) {
+  if (!isInsideUploadDir(resolved)) {
     throw new Error('Invalid storage key path');
   }
   await fs.mkdir(path.dirname(resolved), { recursive: true });
@@ -148,7 +165,7 @@ export async function saveLocalUpload(storageKey: string, buffer: Buffer): Promi
 
 export async function readLocalUploadPath(storageKey: string): Promise<string | null> {
   const resolved = path.resolve(LOCAL_UPLOAD_DIR, storageKey);
-  if (!resolved.startsWith(LOCAL_UPLOAD_DIR)) {
+  if (!isInsideUploadDir(resolved)) {
     return null;
   }
   try {
@@ -159,14 +176,93 @@ export async function readLocalUploadPath(storageKey: string): Promise<string | 
   }
 }
 
-export async function cloneStoredFile(sourceKey: string, destKey: string): Promise<boolean> {
+export async function deleteStoredObject(storageKey: string): Promise<void> {
   if (env.STORAGE_DRIVER === 's3') {
     try {
       const client = getS3Client();
       await client.send(
+        new DeleteObjectCommand({
+          Bucket: env.S3_BUCKET,
+          Key: storageKey,
+        }),
+      );
+    } catch {
+      // Best-effort S3 cleanup
+    }
+    return;
+  }
+  const resolved = path.resolve(LOCAL_UPLOAD_DIR, storageKey);
+  if (!isInsideUploadDir(resolved)) return;
+  await fs.unlink(resolved).catch(() => undefined);
+}
+
+export async function verifyAndHashS3Object(params: {
+  storageKey: string;
+  mimeType: string;
+  expectedSize: number;
+}): Promise<{ ok: true; sha256Hash: string } | { ok: false; reason: string }> {
+  if (env.STORAGE_DRIVER !== 's3') {
+    return { ok: false, reason: 'S3 driver is not active' };
+  }
+  const client = getS3Client();
+  const head = await client.send(
+    new HeadObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: params.storageKey,
+    }),
+  );
+  if (head.ContentLength !== params.expectedSize || head.ContentLength <= 0 || head.ContentLength > env.UPLOAD_MAX_BYTES) {
+    return { ok: false, reason: 'Uploaded file size does not match presigned declaration' };
+  }
+  const obj = await client.send(
+    new GetObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: params.storageKey,
+    }),
+  );
+  if (!obj.Body) {
+    return { ok: false, reason: 'Uploaded object body missing' };
+  }
+
+  const hash = crypto.createHash('sha256');
+  const headerChunks: Buffer[] = [];
+  let headerBytes = 0;
+  let totalBytes = 0;
+  const stream = obj.Body as AsyncIterable<Buffer | Uint8Array>;
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > env.UPLOAD_MAX_BYTES) {
+      return { ok: false, reason: 'File exceeds upload limit' };
+    }
+    hash.update(buf);
+    if (headerBytes < 1024) {
+      const slice = buf.subarray(0, 1024 - headerBytes);
+      headerChunks.push(slice);
+      headerBytes += slice.length;
+    }
+  }
+
+  if (totalBytes !== params.expectedSize) {
+    return { ok: false, reason: 'Uploaded byte stream size mismatch' };
+  }
+  const headerBuf = Buffer.concat(headerChunks);
+  const validSig = await validateFileSignature(params.mimeType, headerBuf);
+  if (!validSig) {
+    return { ok: false, reason: 'File content does not match declared file type' };
+  }
+  return { ok: true, sha256Hash: hash.digest('hex') };
+}
+
+export async function cloneStoredFile(sourceKey: string, destKey: string): Promise<boolean> {
+  if (env.STORAGE_DRIVER === 's3') {
+    try {
+      const client = getS3Client();
+      const encodedSource = sourceKey.split('/').map(encodeURIComponent).join('/');
+      await client.send(
         new CopyObjectCommand({
           Bucket: env.S3_BUCKET,
-          CopySource: `${env.S3_BUCKET}/${sourceKey}`,
+          CopySource: `${env.S3_BUCKET}/${encodedSource}`,
           Key: destKey,
         }),
       );
@@ -178,7 +274,7 @@ export async function cloneStoredFile(sourceKey: string, destKey: string): Promi
   const sourcePath = await readLocalUploadPath(sourceKey);
   if (!sourcePath) return false;
   const destPath = path.resolve(LOCAL_UPLOAD_DIR, destKey);
-  if (!destPath.startsWith(LOCAL_UPLOAD_DIR)) return false;
+  if (!isInsideUploadDir(destPath)) return false;
   await fs.mkdir(path.dirname(destPath), { recursive: true });
   await fs.copyFile(sourcePath, destPath);
   return true;

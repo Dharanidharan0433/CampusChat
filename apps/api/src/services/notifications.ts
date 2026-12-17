@@ -139,11 +139,20 @@ export async function dispatchNotifications(params: {
 
   // Remote Expo Push dispatch runs only outside test/local-no-op environments
   if (expoPushMessages.length > 0 && env.NODE_ENV === 'production') {
-    void fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(expoPushMessages),
-    }).catch(() => undefined);
+    for (let i = 0; i < expoPushMessages.length; i += 100) {
+      const batch = expoPushMessages.slice(i, i + 100);
+      void fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batch),
+      })
+        .then((resp) => {
+          if (!resp.ok) {
+            console.warn(`Expo Push API returned HTTP ${resp.status} for batch size ${batch.length}`);
+          }
+        })
+        .catch(() => undefined);
+    }
   }
 
   return createdCount;

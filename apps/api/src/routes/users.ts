@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import { Router } from 'express';
 import { DeleteAccountSchema, RegisterPushTokenSchema, UpdateProfileSchema } from '@mca/shared';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../lib/errors.js';
@@ -12,7 +11,7 @@ import { reconcileContactsForTargetUser } from '../services/contactsReconcile.js
 import { getSocketServer } from '../services/messaging.js';
 import { isBlockedBetween } from '../services/permissions.js';
 import { emitScopedPresence, isUserOnline } from '../services/presence.js';
-import { readLocalUploadPath } from '../services/storage.js';
+import { deleteStoredObject } from '../services/storage.js';
 
 export const usersRouter = Router();
 
@@ -308,16 +307,13 @@ usersRouter.delete('/me', async (req, res) => {
     throw new UnauthorizedError('Password or OTP confirmation required', 'INVALID_CREDENTIALS');
   }
 
-  // Clean up locally stored attachments owned by this user
+  // Clean up stored attachments (local or private S3/R2) owned by this user
   const attachments = await prisma.attachment.findMany({
     where: { uploaderId: userId },
     select: { storageKey: true },
   });
   for (const att of attachments) {
-    const filePath = await readLocalUploadPath(att.storageKey);
-    if (filePath) {
-      await fs.unlink(filePath).catch(() => undefined);
-    }
+    await deleteStoredObject(att.storageKey);
   }
 
   getSocketServer()?.in(`user:${userId}`).disconnectSockets(true);

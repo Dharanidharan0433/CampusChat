@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Eye, EyeOff, KeyRound, Mail, Moon, Sun } from 'lucide-react';
 import {
@@ -41,6 +41,7 @@ export function AuthPage({
         ? 'forgot'
         : initialMode ?? 'login');
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { setUser, resetSessionState, theme, toggleTheme } = useAppStore();
@@ -62,6 +63,9 @@ export function AuthPage({
   const [cooldown, setCooldown] = useState(0);
   const [changingEmail, setChangingEmail] = useState(false);
   const [newEmailInput, setNewEmailInput] = useState('');
+  const [pendingToken, setPendingToken] = useState<string>(
+    () => ((location.state as { pendingToken?: string } | null)?.pendingToken ?? ''),
+  );
 
   // Forgot password & Legacy phone-only migration modal
   const [forgotStep, setForgotStep] = useState<'request' | 'reset'>(() =>
@@ -166,6 +170,7 @@ export function AuthPage({
         const res = await apiFetch<{
           requiresEmailVerification?: boolean;
           maskedEmail?: string;
+          pendingToken?: string;
           user: PublicUserDTO;
         }>('/api/v1/auth/register', {
           method: 'POST',
@@ -174,11 +179,15 @@ export function AuthPage({
 
         setMaskedEmail(res.maskedEmail ?? email.trim());
         setCooldown(60);
+        if (res.pendingToken) setPendingToken(res.pendingToken);
         if (res.requiresEmailVerification === false) {
           await finalizeSession(res.user);
           return;
         }
-        navigate(`/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}&masked=${encodeURIComponent(res.maskedEmail ?? '')}`);
+        navigate(
+          `/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}&masked=${encodeURIComponent(res.maskedEmail ?? '')}`,
+          { state: { pendingToken: res.pendingToken ?? '' } },
+        );
         return;
       }
 
@@ -249,7 +258,11 @@ export function AuthPage({
           typeof err.details?.maskedEmail === 'string' && err.details.maskedEmail
             ? `&masked=${encodeURIComponent(err.details.maskedEmail)}`
             : '';
-        navigate(`/verify-email?email=${encodeURIComponent(targetEmail)}${maskedParam}`);
+        const token = typeof err.details?.pendingToken === 'string' ? err.details.pendingToken : '';
+        if (token) setPendingToken(token);
+        navigate(`/verify-email?email=${encodeURIComponent(targetEmail)}${maskedParam}`, {
+          state: { pendingToken: token },
+        });
         return;
       }
       if (err instanceof ApiError) {
@@ -287,13 +300,15 @@ export function AuthPage({
     setError(null);
     setInfo(null);
     try {
-      const res = await apiFetch<{ maskedEmail: string }>('/api/v1/auth/email/change-pending', {
+      const res = await apiFetch<{ maskedEmail: string; pendingToken?: string }>('/api/v1/auth/email/change-pending', {
         method: 'POST',
         body: JSON.stringify({
           currentEmail: email.trim().toLowerCase(),
           newEmail: newEmailInput.trim().toLowerCase(),
+          ...(pendingToken ? { pendingToken } : {}),
         }),
       });
+      if (res.pendingToken) setPendingToken(res.pendingToken);
       setEmail(newEmailInput.trim().toLowerCase());
       setMaskedEmail(res.maskedEmail);
       setChangingEmail(false);

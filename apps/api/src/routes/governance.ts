@@ -46,7 +46,7 @@ const bootstrapLimiter = rateLimit({
 });
 
 // Secure bootstrap for the very first Platform Administrator (no hardcoded credentials)
-governanceRouter.post('/bootstrap-platform-admin', bootstrapLimiter, requireAuth, async (req, res) => {
+governanceRouter.post('/bootstrap-platform-admin', bootstrapLimiter, requireAuth, requireVerifiedEmail, async (req, res) => {
   const expectedToken = env.PLATFORM_ADMIN_BOOTSTRAP_TOKEN.trim();
   const minLength = env.NODE_ENV === 'production' ? 24 : 16;
   if (!expectedToken || expectedToken.length < minLength) {
