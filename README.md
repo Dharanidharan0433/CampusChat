@@ -53,11 +53,11 @@ npm run dev
 ## Production Single-Origin Serving & Live Deployment
 
 - **Live Web & API (`Render Free`):** `https://campuschat-app.onrender.com` (Health: `https://campuschat-app.onrender.com/health`)
-- **Android Preview APK Build (`Expo EAS`):** [`0ccab514-a0c6-4497-bbcd-0ab27423fa97`](https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/0ccab514-a0c6-4497-bbcd-0ab27423fa97)
+- **Android Preview APK v2.1.0 (`Expo EAS`, `versionCode: 3`):** [`d33fea51-0399-45bf-9eef-f7b4f683a37f`](https://expo.dev/accounts/dharan0433s-team/projects/campuschat/builds/d33fea51-0399-45bf-9eef-f7b4f683a37f)
 
 In production (`render.yaml`), `@mca/api` builds and serves the compiled React app (`apps/web/dist`), REST API (`/api/v1/*`), and Socket.IO (`/socket.io`) from a single origin (`SERVE_WEB_DIST=true`, `COOKIE_SECURE=true`, `REQUIRE_EMAIL_VERIFICATION=true`), backed by **Neon PostgreSQL**, private **Supabase Storage S3** (`STORAGE_DRIVER=s3`, `S3_FORCE_PATH_STYLE=true`), and **Brevo HTTPS transactional email** (`EMAIL_DRIVER=brevo`, `300/day` free).
 
-See [`docs/release/DEPLOYMENT_GUIDE.md`](docs/release/DEPLOYMENT_GUIDE.md) and [`docs/release/FINAL_RELEASE_REPORT.md`](docs/release/FINAL_RELEASE_REPORT.md) for full provisioning steps and operational checklists.
+See [`docs/v8/FINAL_RELEASE_REPORT.md`](docs/v8/FINAL_RELEASE_REPORT.md), [`docs/v8/WEB_ANDROID_PARITY_MATRIX.md`](docs/v8/WEB_ANDROID_PARITY_MATRIX.md), and [`docs/release/DEPLOYMENT_GUIDE.md`](docs/release/DEPLOYMENT_GUIDE.md) for V8 architecture details, parity matrices, and provisioning steps.
 
 ---
 
