@@ -1394,12 +1394,10 @@ function SubjectAnnouncementsTab({
   const [deadlineAt, setDeadlineAt] = useState('');
   const [addToCalendar, setAddToCalendar] = useState(true);
   const [isPinned, setIsPinned] = useState(false);
-  const [allowReplies, setAllowReplies] = useState(true);
   const [attachmentId, setAttachmentId] = useState<string | null>(null);
   const [attachmentName, setAttachmentName] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
   function resetForm() {
@@ -1410,7 +1408,6 @@ function SubjectAnnouncementsTab({
     setAnnouncementType('GENERAL');
     setTargetAudience('ALL_MEMBERS');
     setIsPinned(false);
-    setAllowReplies(true);
     setAttachmentId(null);
     setAttachmentName(null);
   }
@@ -1431,7 +1428,7 @@ function SubjectAnnouncementsTab({
         addToCalendar: Boolean(deadlineAt && addToCalendar),
         isPinned,
         isImportant: announcementType !== 'GENERAL',
-        allowReplies,
+        allowReplies: false,
       };
       if (editingId) {
         await apiFetch(`/api/v1/announcements/${editingId}`, {
@@ -1564,10 +1561,6 @@ function SubjectAnnouncementsTab({
                   <input type="checkbox" checked={isPinned} onChange={(e) => setIsPinned(e.target.checked)} />
                   Pin to top
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={allowReplies} onChange={(e) => setAllowReplies(e.target.checked)} />
-                  Allow replies
-                </label>
                 {deadlineAt && (
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input type="checkbox" checked={addToCalendar} onChange={(e) => setAddToCalendar(e.target.checked)} />
@@ -1660,7 +1653,6 @@ function SubjectAnnouncementsTab({
                                 ann.deadlineAt ? new Date(ann.deadlineAt).toISOString().slice(0, 16) : '',
                               );
                               setIsPinned(ann.isPinned);
-                              setAllowReplies(ann.allowReplies);
                               setAttachmentId(ann.attachment?.id ?? null);
                               setAttachmentName(ann.attachment?.originalName ?? null);
                               setShowForm(true);
@@ -1690,50 +1682,6 @@ function SubjectAnnouncementsTab({
 
                   {ann.attachment && (
                     <AttachmentCard attachment={ann.attachment} onOpen={() => undefined} />
-                  )}
-
-                  {ann.replies.length > 0 && (
-                    <div className="space-y-1.5 pt-2 border-t border-[var(--border-color)]">
-                      <div className="text-[11px] font-semibold text-[#71717A]">
-                        Discussion Replies ({ann.replies.length})
-                      </div>
-                      {ann.replies.map((rep) => (
-                        <div key={rep.id} className="surface-subtle rounded-xl p-2.5 text-xs">
-                          <span className="font-semibold">{rep.author.displayName}: </span>
-                          <span>{rep.body}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {ann.allowReplies && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        const body = (replyDrafts[ann.id] ?? '').trim();
-                        if (!body) return;
-                        await apiFetch(`/api/v1/announcements/${ann.id}/replies`, {
-                          method: 'POST',
-                          body: JSON.stringify({ body }),
-                        });
-                        setReplyDrafts((p) => ({ ...p, [ann.id]: '' }));
-                        onChanged();
-                      }}
-                      className="flex gap-2"
-                    >
-                      <input
-                        value={replyDrafts[ann.id] ?? ''}
-                        onChange={(e) => setReplyDrafts((p) => ({ ...p, [ann.id]: e.target.value }))}
-                        placeholder="Write a reply..."
-                        className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        className="px-3.5 py-1.5 rounded-xl bg-[#18181B] dark:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold"
-                      >
-                        Reply
-                      </button>
-                    </form>
                   )}
                 </article>
               );

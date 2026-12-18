@@ -274,44 +274,11 @@ export async function uploadFileAttachment(
     }),
   });
 
-  if (presign.driver === 'local') {
-    const csrf = getCookieValue('mca_csrf') ?? (await ensureCsrfToken());
-    await putWithProgress({
-      url: `${API_BASE}${presign.uploadUrl}`,
-      file,
-      mimeType,
-      withCredentials: true,
-      csrfToken: csrf,
-      onProgress: options?.onProgress,
-      signal: options?.signal,
-    });
-    return presign.attachment;
-  }
-
   try {
-    await putWithProgress({
-      url: presign.uploadUrl,
-      file,
-      mimeType,
-      withCredentials: false,
-      onProgress: options?.onProgress,
-      signal: options?.signal,
-    });
-    const finalized = await apiFetch<{ attachment: AttachmentDTO }>(
-      `/api/v1/uploads/${presign.attachment.id}/finalize`,
-      { method: 'POST', signal: options?.signal },
-    );
-    return finalized.attachment;
-  } catch (err) {
-    // Fallback to authorized same-origin relay if direct object-storage PUT is blocked by a strict network/proxy
-    if (
-      err instanceof ApiError &&
-      err.code === 'NETWORK_ERROR' &&
-      !options?.signal?.aborted
-    ) {
+    if (presign.driver === 'local') {
       const csrf = getCookieValue('mca_csrf') ?? (await ensureCsrfToken());
       await putWithProgress({
-        url: `${API_BASE}/api/v1/uploads/relay/${presign.attachment.id}`,
+        url: `${API_BASE}${presign.uploadUrl}`,
         file,
         mimeType,
         withCredentials: true,
@@ -319,8 +286,48 @@ export async function uploadFileAttachment(
         onProgress: options?.onProgress,
         signal: options?.signal,
       });
-      return { ...presign.attachment };
+      return presign.attachment;
     }
+
+    try {
+      await putWithProgress({
+        url: presign.uploadUrl,
+        file,
+        mimeType,
+        withCredentials: false,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+      });
+      const finalized = await apiFetch<{ attachment: AttachmentDTO }>(
+        `/api/v1/uploads/${presign.attachment.id}/finalize`,
+        { method: 'POST', signal: options?.signal },
+      );
+      return finalized.attachment;
+    } catch (err) {
+      // Fallback to authorized same-origin relay if direct object-storage PUT is blocked by a strict network/proxy
+      if (
+        err instanceof ApiError &&
+        err.code === 'NETWORK_ERROR' &&
+        !options?.signal?.aborted
+      ) {
+        const csrf = getCookieValue('mca_csrf') ?? (await ensureCsrfToken());
+        await putWithProgress({
+          url: `${API_BASE}/api/v1/uploads/relay/${presign.attachment.id}`,
+          file,
+          mimeType,
+          withCredentials: true,
+          csrfToken: csrf,
+          onProgress: options?.onProgress,
+          signal: options?.signal,
+        });
+        return { ...presign.attachment };
+      }
+      throw err;
+    }
+  } catch (err) {
+    void apiFetch(`/api/v1/uploads/${presign.attachment.id}`, { method: 'DELETE' }).catch(
+      () => undefined,
+    );
     throw err;
   }
 }

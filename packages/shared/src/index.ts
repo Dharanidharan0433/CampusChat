@@ -1352,6 +1352,7 @@ export interface MessageDTO {
   conversationId: string;
   senderId: string;
   sender: PublicUserDTO;
+  clientMessageId?: string | null;
   replyToId: string | null;
   replyTo?: {
     id: string;
@@ -1795,4 +1796,5 @@ export interface ServerToClientEvents {
   'announcement:updated': (payload: { communityId: string; announcement: SubjectAnnouncementDTO }) => void;
   'announcement:deleted': (payload: { communityId: string; announcementId: string }) => void;
   'announcement:read': (payload: { communityId: string; announcementId: string; userId: string; isRead: boolean }) => void;
+  'profile:updated': (payload: { userId: string; avatarUrl: string | null; displayName: string }) => void;
 }

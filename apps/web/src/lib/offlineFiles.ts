@@ -278,6 +278,44 @@ export async function downloadAndStoreFile(params: {
   return flight;
 }
 
+export async function saveUploadedFileLocally(
+  attachment: {
+    id: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    url: string;
+  },
+  file: Blob,
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    if (typeof window.caches !== 'undefined') {
+      const cache = await window.caches.open(CACHE_NAME);
+      const cacheRes = new Response(file, {
+        headers: {
+          'Content-Type': attachment.mimeType || 'application/octet-stream',
+          'Content-Length': String(file.size || attachment.sizeBytes),
+        },
+      });
+      await cache.put(cacheKeyUrl(attachment.id), cacheRes);
+    }
+    const map = readMetaMap();
+    map[attachment.id] = {
+      id: attachment.id,
+      originalName: attachment.originalName,
+      mimeType: attachment.mimeType,
+      sizeBytes: file.size || attachment.sizeBytes,
+      url: attachment.url,
+      downloadedAt: new Date().toISOString(),
+    };
+    writeMetaMap(map);
+    emitChange();
+  } catch {
+    // Non-critical cache failure
+  }
+}
+
 export async function openDownloadedFile(id: string, fallbackName?: string): Promise<boolean> {
   const blob = await getDownloadedBlob(id);
   if (!blob) {

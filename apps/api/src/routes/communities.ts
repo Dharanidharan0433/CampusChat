@@ -603,6 +603,17 @@ communitiesRouter.patch('/:id', async (req, res) => {
     include: buildCommunityInclude(req.user!.id),
   });
 
+  const io = getSocketServer();
+  if (io) {
+    const linkedConversations = await prisma.conversation.findMany({
+      where: { communityId: updated.id },
+      select: { id: true },
+    });
+    for (const conv of linkedConversations) {
+      io.to(`conv:${conv.id}`).emit('conversation:updated', { conversationId: conv.id });
+    }
+  }
+
   res.json({ community: serializeCommunity(updated, member, req.user!.id) });
 });
 

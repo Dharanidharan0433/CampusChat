@@ -244,7 +244,7 @@ export default function SubjectWorkspaceScreen() {
         uri: asset.uri,
         fileName: asset.name,
         mimeType: asset.mimeType ?? 'application/pdf',
-        sizeBytes: asset.size ?? 1024,
+        ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
         onProgress: setUploadProgress,
       });
       await mobileFetch('/api/v1/resources', {
@@ -755,7 +755,7 @@ export default function SubjectWorkspaceScreen() {
                           uri: asset.uri,
                           fileName: asset.name,
                           mimeType: asset.mimeType ?? 'application/pdf',
-                          sizeBytes: asset.size ?? 1024,
+                          ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
                         });
                         setAnnAttachmentId(up.id);
                         setAnnAttachmentName(up.originalName);
@@ -1027,7 +1027,7 @@ export default function SubjectWorkspaceScreen() {
                         uri: asset.uri,
                         fileName: asset.name ?? 'subject.jpg',
                         mimeType: asset.mimeType ?? 'image/jpeg',
-                        sizeBytes: asset.size ?? 1024,
+                        ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
                       });
                       await mobileFetch(`/api/v1/communities/${id}`, {
                         method: 'PATCH',

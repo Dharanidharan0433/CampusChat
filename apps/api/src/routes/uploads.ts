@@ -237,6 +237,18 @@ uploadsRouter.post('/presign', requireAuth, requireVerifiedEmail, async (req, re
   });
 });
 
+async function cleanupUnlinkedAttachment(attachmentId: string, storageKey: string): Promise<void> {
+  await deleteStoredObject(storageKey).catch(() => undefined);
+  await prisma.attachment.deleteMany({
+    where: {
+      id: attachmentId,
+      messageId: null,
+      studyResources: { none: {} },
+      subjectAnnouncements: { none: {} },
+    },
+  });
+}
+
 // Local disk upload receiver with file size, SHA-256 hash & magic-byte validation
 uploadsRouter.put(
   '/local/:storageKey(*)',
@@ -353,6 +365,31 @@ uploadsRouter.post('/:id/finalize', requireAuth, requireVerifiedEmail, async (re
     data: { sha256Hash: verified.sha256Hash },
   });
   res.json({ attachment: serializeAttachment(updated), sha256Hash: verified.sha256Hash });
+});
+
+// Clean up abandoned or failed unlinked uploads owned by the caller
+uploadsRouter.delete('/:id', requireAuth, requireVerifiedEmail, async (req, res) => {
+  const attachment = await prisma.attachment.findUnique({
+    where: { id: String(req.params.id) },
+    include: {
+      _count: {
+        select: { studyResources: true, subjectAnnouncements: true },
+      },
+    },
+  });
+  if (!attachment || attachment.uploaderId !== req.user!.id) {
+    throw new NotFoundError('Upload target not found');
+  }
+  if (
+    attachment.messageId ||
+    attachment._count.studyResources > 0 ||
+    attachment._count.subjectAnnouncements > 0
+  ) {
+    throw new BadRequestError('Cannot delete an attachment that is already attached', 'ATTACHMENT_IN_USE');
+  }
+
+  await cleanupUnlinkedAttachment(attachment.id, attachment.storageKey);
+  res.json({ ok: true });
 });
 
 // Generate short-lived signed file URL (5 minute expiry) for authorized viewers

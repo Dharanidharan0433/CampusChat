@@ -831,7 +831,16 @@ export function MessagesWorkspace({
           conversation={activeConversation}
           community={activeCommunity}
           messages={mergedMessages}
-          pendingMessages={activeConvId ? pendingByConv[activeConvId] ?? [] : []}
+          pendingMessages={
+            activeConvId
+              ? (pendingByConv[activeConvId] ?? []).filter(
+                  (pm) =>
+                    !mergedMessages.some(
+                      (m) => m.clientMessageId && m.clientMessageId === pm.clientTempId,
+                    ),
+                )
+              : []
+          }
           initialUnreadCount={activeConvId ? unreadSnapshotByConv[activeConvId] : undefined}
           hasMore={Boolean(nextCursor)}
           searchQuery={messageSearch}

@@ -37,6 +37,10 @@ vi.mock('expo-file-system', () => ({
   makeDirectoryAsync: vi.fn(async (uri: string) => {
     fileExistsMap.set(uri, { exists: true });
   }),
+  copyAsync: vi.fn(async ({ from, to }: { from: string; to: string }) => {
+    const src = fileExistsMap.get(from);
+    fileExistsMap.set(to, { exists: true, size: src?.size ?? 128 });
+  }),
   deleteAsync: vi.fn(async (uri: string) => {
     fileExistsMap.delete(uri);
   }),
@@ -96,10 +100,15 @@ vi.mock('expo-sqlite', () => ({
   })),
 }));
 
-import { mobileFetch } from './api';
+import { mobileFetch, uploadMobileFile } from './api';
 import { getAccessToken, getCachedAccessTokenSync, getRefreshToken, setAuthTokens } from './authStorage';
 import { resolveNotificationLinkRoute } from './notifications';
-import { downloadResourceForOffline, getVerifiedOfflineResource, removeOfflineResource } from './offlineDb';
+import {
+  cacheSentAttachmentLocally,
+  downloadResourceForOffline,
+  getVerifiedOfflineResource,
+  removeOfflineResource,
+} from './offlineDb';
 import { useMobileStore } from '../stores/useMobileStore';
 
 describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
@@ -232,5 +241,83 @@ describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
     expect(resolveNotificationLinkRoute('/subjects/sub-456')).toBe('/subject/sub-456');
     expect(resolveNotificationLinkRoute('/messages?conv=xyz')).toBe('/chat/xyz');
     expect(resolveNotificationLinkRoute('/library')).toBe('/(tabs)/library');
+  });
+
+  it('V10 mobile regression: uploadMobileFile reads actual blob bytes before /presign and cacheSentAttachmentLocally caches sender file', async () => {
+    await setAuthTokens({ accessToken: 'v10-tok', refreshToken: 'v10-ref' });
+    const actualBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]); // 12 bytes
+    const actualBlob = new Blob([actualBytes], { type: 'image/png' });
+
+    const presignSizes: number[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('file:///mock-cache/')) {
+        return { ok: true, blob: async () => actualBlob } as unknown as Response;
+      }
+      if (url.endsWith('/api/v1/uploads/presign')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { sizeBytes: number };
+        presignSizes.push(body.sizeBytes);
+        return new Response(
+          JSON.stringify({
+            attachment: {
+              id: 'att-v10-1',
+              url: '/api/v1/uploads/files/k',
+              originalName: 'avatar.png',
+              mimeType: 'image/png',
+              sizeBytes: body.sizeBytes,
+            },
+            uploadUrl: '/api/v1/uploads/local/k',
+            driver: 'local',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    class MockXHR {
+      upload: { onprogress?: (evt: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      status = 200;
+      responseText = '{}';
+      timeout = 0;
+      open() {}
+      setRequestHeader() {}
+      abort() {}
+      send(body: Blob) {
+        expect(body.size).toBe(12);
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', MockXHR);
+
+    const uploaded = await uploadMobileFile({
+      uri: 'content://media/external/images/media/42',
+      fileName: 'avatar.png',
+      mimeType: 'image/png',
+      sizeBytes: 50_000, // stale fallback must be overridden by actual 12-byte blob
+    });
+    expect(presignSizes).toEqual([12]);
+    expect(uploaded.sizeBytes).toBe(12);
+
+    // Cache sender's local sent file and verify Open -> fallback to Download when file deleted
+    fileExistsMap.set('file:///mock-cache/sent-doc.pdf', { exists: true, size: 2048 });
+    const cached = await cacheSentAttachmentLocally({
+      id: 'att-v10-doc',
+      title: 'Notes.pdf',
+      sourceUri: 'file:///mock-cache/sent-doc.pdf',
+      originalName: 'Notes.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2048,
+    });
+    expect(cached).not.toBeNull();
+    expect(await getVerifiedOfflineResource('att-v10-doc')).not.toBeNull();
+
+    fileExistsMap.delete(cached!.localUri);
+    expect(await getVerifiedOfflineResource('att-v10-doc')).toBeNull();
   });
 });

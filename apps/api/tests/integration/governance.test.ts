@@ -472,7 +472,8 @@ describe('Multi-Tenant Organization, RBAC & Academic Governance (PostgreSQL)', (
       .post(`/api/v1/announcements/${annId}/replies`)
       .set('Authorization', `Bearer ${stuA1.token}`)
       .send({ body: 'Will syntax-directed translation be included?' });
-    expect(repRes.status).toBe(201);
+    expect(repRes.status).toBe(410);
+    expect(repRes.body.error?.code).toBe('REPLIES_RETIRED');
 
     // 7. Exam Mode & Hide Notification Previews privacy test
     await request(app)

@@ -340,13 +340,13 @@ export default function RegisterScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flexGrow: 1, justifyContent: 'center', padding: 18 },
-  card: { borderRadius: 20, borderWidth: 1, padding: 20, gap: 12 },
-  brand: { fontSize: 15, fontWeight: '800', letterSpacing: -0.2 },
-  heading: { fontSize: 26, fontWeight: '800' },
+  container: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 16 },
+  card: { borderRadius: 20, borderWidth: 1, padding: 22, gap: 14 },
+  brand: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 },
+  heading: { fontSize: 28, fontWeight: '800' },
   errBox: { borderWidth: 1, borderRadius: 12, padding: 10 },
-  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, minHeight: 48, fontSize: 16 },
-  button: { borderRadius: 12, minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
-  buttonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 16 },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 16, minHeight: 52, fontSize: 16 },
+  button: { borderRadius: 12, minHeight: 52, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  buttonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 17 },
   footer: { flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 6 },
 });

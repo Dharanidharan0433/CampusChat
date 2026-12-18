@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -21,6 +22,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import type {
+  AttachmentDTO,
   CommunityDTO,
   ConversationDTO,
   MessageDTO,
@@ -43,6 +45,7 @@ import { SaveKnowledgeSheet } from './SaveKnowledgeSheet';
 import { VoiceRecorderBar } from './VoiceRecorderBar';
 import { mobileFetch, MobileApiError, uploadMobileFile } from '../lib/api';
 import {
+  cacheSentAttachmentLocally,
   enqueueOutboundMessage,
   listOutboundMessages,
   loadCachedMessages,
@@ -56,6 +59,19 @@ import { useMobileStore } from '../stores/useMobileStore';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥'];
 const EMOJI_PALETTE = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉', '👏', '🎓', '📚', '✅', '⚡', '🤝'];
+
+type StagedAttachment = {
+  localId: string;
+  uri: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes?: number;
+  kind: 'image' | 'video' | 'document';
+  status: 'ready' | 'uploading' | 'failed' | 'uploaded';
+  progress?: number;
+  error?: string | null;
+  uploadedAttachment?: AttachmentDTO;
+};
 
 type LocalMessageItem = MessageDTO & {
   localStatus?: 'pending' | 'failed';
@@ -130,6 +146,8 @@ export function MobileChatConversation({
 
   const [typingUsers, setTypingUsers] = useState<Array<{ userId: string; displayName: string }>>([]);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
+  const flushingOutboxRef = useRef(false);
   const [olderState, setOlderState] = useState<{ convId: string; messages: MessageDTO[] }>({
     convId: '',
     messages: [],
@@ -310,6 +328,53 @@ export function MobileChatConversation({
     if (!id) return;
     let mounted = true;
     let activeSocket: Awaited<ReturnType<typeof connectMobileSocket>> = null;
+    let onTypingRef:
+      | ((evt: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => void)
+      | null = null;
+    let onReconnectRef: (() => void) | null = null;
+
+    const flushQueuedOutbound = async () => {
+      if (flushingOutboxRef.current) return;
+      flushingOutboxRef.current = true;
+      try {
+        const queued = await listOutboundMessages();
+        const convQueued = queued.filter((q) => q.conversationId === id && !q.failed);
+        for (const item of convQueued) {
+          const rest = await mobileFetch<{ message: MessageDTO }>(`/api/v1/conversations/${id}/messages`, {
+            method: 'POST',
+            body: JSON.stringify({
+              body: item.body,
+              type: item.attachmentIds.length > 0 ? 'FILE' : 'TEXT',
+              attachmentIds: item.attachmentIds,
+              replyToId: item.replyToId,
+              clientTempId: item.clientTempId,
+            }),
+          }).catch(() => null);
+          if (rest?.message) {
+            await removeOutboundMessage(item.clientTempId);
+            setOptimisticMessages((prev) =>
+              prev.filter((m) => m.id !== item.clientTempId && m.clientMessageId !== item.clientTempId),
+            );
+            queryClient.setQueryData<{
+              conversation?: ConversationDTO;
+              messages: MessageDTO[];
+              nextCursor: string | null;
+            }>(['mobile-messages', id], (old) => {
+              if (!old) return old;
+              const without = old.messages.filter(
+                (m) =>
+                  m.id !== rest.message.id &&
+                  m.id !== item.clientTempId &&
+                  m.clientMessageId !== item.clientTempId,
+              );
+              return { ...old, messages: [...without, rest.message] };
+            });
+          }
+        }
+      } finally {
+        flushingOutboxRef.current = false;
+      }
+    };
 
     void connectMobileSocket(user?.id).then((socket) => {
       if (!socket || !mounted) return;
@@ -324,27 +389,23 @@ export function MobileChatConversation({
         });
       };
 
-      const onReceipt = (evt: { conversationId: string }) => {
-        if (evt.conversationId !== id) return;
-        void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-      };
-
       const onReconnect = () => {
         socket.emit('conversation:join', { conversationId: id });
+        void flushQueuedOutbound();
         void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
       };
 
+      onTypingRef = onTyping;
+      onReconnectRef = onReconnect;
       socket.on('typing:update', onTyping);
-      socket.on('receipt:update', onReceipt);
       socket.on('connect', onReconnect);
     });
 
     return () => {
       mounted = false;
       activeSocket?.emit('conversation:leave', { conversationId: id });
-      activeSocket?.off('typing:update');
-      activeSocket?.off('receipt:update');
-      activeSocket?.off('connect');
+      if (onTypingRef) activeSocket?.off('typing:update', onTypingRef);
+      if (onReconnectRef) activeSocket?.off('connect', onReconnectRef);
     };
   }, [id, queryClient, user?.id]);
 
@@ -389,13 +450,38 @@ export function MobileChatConversation({
     [cachedState.convId, cachedState.messages, id, messagesQuery.data?.messages],
   );
 
+  useEffect(() => {
+    if (optimisticMessages.length === 0 || serverMessages.length === 0) return;
+    const confirmedIds = new Set(serverMessages.map((m) => m.id));
+    const confirmedClientIds = new Set(
+      serverMessages.map((m) => m.clientMessageId).filter((v): v is string => Boolean(v)),
+    );
+    const matchedTempIds = optimisticMessages
+      .filter((opt) => confirmedIds.has(opt.id) || confirmedClientIds.has(opt.id))
+      .map((opt) => opt.id);
+    if (matchedTempIds.length > 0) {
+      for (const tid of matchedTempIds) {
+        void removeOutboundMessage(tid).catch(() => undefined);
+      }
+    }
+  }, [optimisticMessages, serverMessages]);
+
   const allChronological = useMemo<LocalMessageItem[]>(() => {
     const olderList = olderState.convId === id ? olderState.messages : [];
     const map = new Map<string, LocalMessageItem>();
-    for (const m of olderList) map.set(m.id, m);
-    for (const m of serverMessages) map.set(m.id, m);
+    const seenClientIds = new Set<string>();
+    for (const m of olderList) {
+      map.set(m.id, m);
+      if (m.clientMessageId) seenClientIds.add(m.clientMessageId);
+    }
+    for (const m of serverMessages) {
+      map.set(m.id, m);
+      if (m.clientMessageId) seenClientIds.add(m.clientMessageId);
+    }
     for (const opt of optimisticMessages) {
-      if (!map.has(opt.id)) map.set(opt.id, opt);
+      if (!map.has(opt.id) && !seenClientIds.has(opt.id)) {
+        map.set(opt.id, opt);
+      }
     }
     const list = Array.from(map.values()).sort(
       (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
@@ -418,6 +504,7 @@ export function MobileChatConversation({
     attachmentIds: string[] = [],
     type: MessageType = 'TEXT',
     retryTempId?: string,
+    localAttachments: AttachmentDTO[] = [],
   ) {
     const trimmed = text.trim();
     if (!trimmed && attachmentIds.length === 0) return;
@@ -448,9 +535,10 @@ export function MobileChatConversation({
       conversationId: id,
       senderId: user.id,
       sender: user,
-      type,
+      clientMessageId: clientTempId,
+      type: trimmed.length === 0 && attachmentIds.length > 0 ? 'FILE' : type,
       body: trimmed,
-      attachments: [],
+      attachments: localAttachments,
       reactions: [],
       replyToId: replyTo?.id ?? null,
       replyTo: replyTo
@@ -519,8 +607,8 @@ export function MobileChatConversation({
         const rest = await mobileFetch<{ message: MessageDTO }>(`/api/v1/conversations/${id}/messages`, {
           method: 'POST',
           body: JSON.stringify({
-            body: trimmed || 'Attachment',
-            type,
+            body: trimmed,
+            type: trimmed.length === 0 && attachmentIds.length > 0 ? 'FILE' : type,
             attachmentIds,
             replyToId: replyIdToSend,
             clientTempId,
@@ -530,14 +618,21 @@ export function MobileChatConversation({
       }
 
       await removeOutboundMessage(clientTempId);
-      setOptimisticMessages((prev) => prev.filter((m) => m.id !== clientTempId));
+      setOptimisticMessages((prev) =>
+        prev.filter((m) => m.id !== clientTempId && m.clientMessageId !== clientTempId),
+      );
       queryClient.setQueryData<{
         conversation?: ConversationDTO;
         messages: MessageDTO[];
         nextCursor: string | null;
       }>(['mobile-messages', id], (old) => {
         if (!old || !sentMsg) return old;
-        const without = old.messages.filter((m) => m.id !== sentMsg!.id && m.id !== clientTempId);
+        const without = old.messages.filter(
+          (m) =>
+            m.id !== sentMsg!.id &&
+            m.id !== clientTempId &&
+            m.clientMessageId !== clientTempId,
+        );
         return { ...old, messages: [...without, sentMsg!] };
       });
       void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
@@ -554,7 +649,7 @@ export function MobileChatConversation({
     uri: string;
     fileName: string;
     mimeType: string;
-    sizeBytes: number;
+    sizeBytes?: number;
     durationMs?: number;
     isVoiceNote?: boolean;
   }) {
@@ -573,11 +668,26 @@ export function MobileChatConversation({
         onProgress: setUploadProgress,
         signal: controller.signal,
       });
+      await cacheSentAttachmentLocally({
+        id: uploaded.id,
+        title: uploaded.originalName,
+        sourceUri: file.uri,
+        originalName: uploaded.originalName,
+        mimeType: uploaded.mimeType,
+        sizeBytes: uploaded.sizeBytes,
+        communityId: conversation?.communityId ?? communityId ?? null,
+      });
       await sendTextOrAttachment(
-        draft.trim() || (file.isVoiceNote ? '' : file.fileName),
+        draft.trim(),
         [uploaded.id],
         'FILE',
+        undefined,
+        [uploaded],
       );
+      if (draft.trim()) {
+        setDraft('');
+        syncDraft('');
+      }
     } catch (err) {
       if (err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED') {
         setStatusError('Upload cancelled');
@@ -588,6 +698,122 @@ export function MobileChatConversation({
       uploadAbortRef.current = null;
       setUploadProgress(null);
     }
+  }
+
+  async function handleSendComposer() {
+    if (editingMsg || stagedAttachments.length === 0) {
+      await sendTextOrAttachment(draft);
+      return;
+    }
+
+    setStatusError(null);
+    const snapshot = [...stagedAttachments];
+    const uploadedList: AttachmentDTO[] = [];
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    try {
+      for (const item of snapshot) {
+        if (controller.signal.aborted) {
+          throw new MobileApiError('Upload cancelled', 0, 'UPLOAD_CANCELLED');
+        }
+        if (item.uploadedAttachment) {
+          uploadedList.push(item.uploadedAttachment);
+          continue;
+        }
+        setStagedAttachments((prev) =>
+          prev.map((s) => (s.localId === item.localId ? { ...s, status: 'uploading', progress: 5, error: null } : s)),
+        );
+        setUploadProgress(5);
+        try {
+          const uploaded = await uploadMobileFile({
+            uri: item.uri,
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+            onProgress: (pct) => {
+              setUploadProgress(pct);
+              setStagedAttachments((prev) =>
+                prev.map((s) => (s.localId === item.localId ? { ...s, progress: pct } : s)),
+              );
+            },
+            signal: controller.signal,
+          });
+          await cacheSentAttachmentLocally({
+            id: uploaded.id,
+            title: uploaded.originalName,
+            sourceUri: item.uri,
+            originalName: uploaded.originalName,
+            mimeType: uploaded.mimeType,
+            sizeBytes: uploaded.sizeBytes,
+            communityId: conversation?.communityId ?? communityId ?? null,
+          });
+          setStagedAttachments((prev) =>
+            prev.map((s) =>
+              s.localId === item.localId
+                ? { ...s, status: 'uploaded', progress: 100, uploadedAttachment: uploaded }
+                : s,
+            ),
+          );
+          uploadedList.push(uploaded);
+        } catch (err) {
+          const errMsg =
+            err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED'
+              ? 'Upload cancelled'
+              : err instanceof MobileApiError
+                ? err.message
+                : 'Upload failed';
+          setStagedAttachments((prev) =>
+            prev.map((s) => (s.localId === item.localId ? { ...s, status: 'failed', error: errMsg } : s)),
+          );
+          setStatusError(errMsg);
+          return;
+        }
+      }
+
+      const captionToSend = draft.trim();
+      setStagedAttachments([]);
+      setDraft('');
+      syncDraft('');
+      await sendTextOrAttachment(
+        captionToSend,
+        uploadedList.map((u) => u.id),
+        'FILE',
+        undefined,
+        uploadedList,
+      );
+    } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
+    }
+  }
+
+  function stageSelectedFile(file: {
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+    kind: 'image' | 'video' | 'document';
+  }) {
+    setStatusError(null);
+    setStagedAttachments((prev) => {
+      if (prev.length >= 5) {
+        setStatusError('You can attach up to 5 files per message.');
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          localId: makeTempId(),
+          uri: file.uri,
+          fileName: file.fileName,
+          mimeType: file.mimeType,
+          sizeBytes: file.sizeBytes,
+          kind: file.kind,
+          status: 'ready',
+        },
+      ];
+    });
   }
 
   async function handlePickGallery() {
@@ -603,11 +829,13 @@ export function MobileChatConversation({
     });
     if (picked.canceled || !picked.assets[0]) return;
     const asset = picked.assets[0];
-    await uploadAndSendMedia({
+    const isVid = asset.type === 'video';
+    stageSelectedFile({
       uri: asset.uri,
-      fileName: asset.fileName ?? `${asset.type === 'video' ? 'video' : 'photo'}-${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-      mimeType: asset.mimeType ?? (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
-      sizeBytes: asset.fileSize ?? 80_000,
+      fileName: asset.fileName ?? `${isVid ? 'video' : 'photo'}-${Date.now()}.${isVid ? 'mp4' : 'jpg'}`,
+      mimeType: asset.mimeType ?? (isVid ? 'video/mp4' : 'image/jpeg'),
+      ...(typeof asset.fileSize === 'number' && asset.fileSize > 0 ? { sizeBytes: asset.fileSize } : {}),
+      kind: isVid ? 'video' : 'image',
     });
   }
 
@@ -624,11 +852,13 @@ export function MobileChatConversation({
     });
     if (captured.canceled || !captured.assets[0]) return;
     const asset = captured.assets[0];
-    await uploadAndSendMedia({
+    const isVid = asset.type === 'video';
+    stageSelectedFile({
       uri: asset.uri,
-      fileName: asset.fileName ?? `camera-${Date.now()}.jpg`,
-      mimeType: asset.mimeType ?? 'image/jpeg',
-      sizeBytes: asset.fileSize ?? 80_000,
+      fileName: asset.fileName ?? `camera-${Date.now()}.${isVid ? 'mp4' : 'jpg'}`,
+      mimeType: asset.mimeType ?? (isVid ? 'video/mp4' : 'image/jpeg'),
+      ...(typeof asset.fileSize === 'number' && asset.fileSize > 0 ? { sizeBytes: asset.fileSize } : {}),
+      kind: isVid ? 'video' : 'image',
     });
   }
 
@@ -637,11 +867,12 @@ export function MobileChatConversation({
     const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
     if (pick.canceled || !pick.assets?.[0]) return;
     const asset = pick.assets[0];
-    await uploadAndSendMedia({
+    stageSelectedFile({
       uri: asset.uri,
       fileName: asset.name,
       mimeType: asset.mimeType ?? 'application/octet-stream',
-      sizeBytes: asset.size ?? 1024,
+      ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
+      kind: 'document',
     });
   }
 
@@ -1197,6 +1428,98 @@ export function MobileChatConversation({
           </View>
         )}
 
+        {stagedAttachments.length > 0 && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{
+              backgroundColor: colors.surface,
+              borderTopWidth: 1,
+              borderTopColor: colors.border,
+              maxHeight: 112,
+            }}
+            contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 8, gap: 8, alignItems: 'center' }}
+          >
+            {stagedAttachments.map((att) => (
+              <View
+                key={att.localId}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: 6,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: att.status === 'failed' ? colors.danger : colors.border,
+                  backgroundColor: colors.subtle,
+                  maxWidth: 230,
+                }}
+              >
+                {att.kind === 'image' ? (
+                  <Image
+                    source={{ uri: att.uri }}
+                    style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: colors.border }}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <View
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 8,
+                      backgroundColor: colors.primarySoft,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Ionicons
+                      name={att.kind === 'video' ? 'videocam-outline' : 'document-text-outline'}
+                      size={22}
+                      color={colors.primary}
+                    />
+                  </View>
+                )}
+                <View style={{ flex: 1, minWidth: 80 }}>
+                  <Text numberOfLines={1} style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                    {att.fileName}
+                  </Text>
+                  <Text style={{ color: att.status === 'failed' ? colors.danger : colors.muted, fontSize: 11 }}>
+                    {att.status === 'uploading'
+                      ? `Uploading ${att.progress ?? 0}%`
+                      : att.status === 'failed'
+                        ? att.error ?? 'Failed'
+                        : att.sizeBytes
+                          ? `${Math.max(1, Math.round(att.sizeBytes / 1024))} KB`
+                          : 'Ready to send'}
+                  </Text>
+                  {att.status === 'failed' && (
+                    <Pressable
+                      onPress={() => void handleSendComposer()}
+                      style={{ marginTop: 2 }}
+                      accessibilityLabel={`Retry ${att.fileName}`}
+                    >
+                      <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>Retry</Text>
+                    </Pressable>
+                  )}
+                </View>
+                <Pressable
+                  onPress={() => {
+                    if (att.status === 'uploading' && uploadAbortRef.current) {
+                      uploadAbortRef.current.abort();
+                    }
+                    setStagedAttachments((prev) => prev.filter((s) => s.localId !== att.localId));
+                  }}
+                  hitSlop={8}
+                  accessibilityLabel={`Remove ${att.fileName}`}
+                  style={{ padding: 4 }}
+                >
+                  <Ionicons name="close-circle" size={20} color={colors.muted} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+
         {(replyTo || editingMsg || uploadProgress !== null) && (
           <View style={[styles.banner, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
             <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.text }}>
@@ -1293,14 +1616,24 @@ export function MobileChatConversation({
                 });
               }}
               multiline
-              placeholder={editingMsg ? 'Edit message...' : 'Message...'}
+              placeholder={
+                editingMsg
+                  ? 'Edit message...'
+                  : stagedAttachments.length > 0
+                    ? 'Add a caption (optional)...'
+                    : 'Message...'
+              }
               placeholderTextColor={colors.muted}
               style={[styles.input, { color: colors.text, backgroundColor: colors.subtle }]}
             />
-            {draft.trim() || editingMsg ? (
+            {draft.trim() || editingMsg || stagedAttachments.length > 0 ? (
               <Pressable
-                onPress={() => void sendTextOrAttachment(draft)}
-                style={[styles.sendBtn, { backgroundColor: colors.primary }]}
+                onPress={() => void handleSendComposer()}
+                disabled={uploadProgress !== null}
+                style={[
+                  styles.sendBtn,
+                  { backgroundColor: colors.primary, opacity: uploadProgress !== null ? 0.65 : 1 },
+                ]}
                 accessibilityLabel="Send message"
               >
                 <Ionicons name={editingMsg ? 'checkmark' : 'send'} size={18} color="#FFF" />

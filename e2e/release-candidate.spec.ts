@@ -428,7 +428,7 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
 
     // Main Updates Feed & Settings Safe Legacy Archive
     await page.goto('/updates');
-    await expect(page.getByRole('heading', { name: 'Updates' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Updates', exact: true })).toBeVisible();
     await page.screenshot({ path: path.join(afterDir, 'after-updates.png') });
 
     await page.goto('/settings');

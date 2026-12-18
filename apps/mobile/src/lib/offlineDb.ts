@@ -418,6 +418,70 @@ export async function downloadFileToOffline(params: {
   }
 }
 
+export async function cacheSentAttachmentLocally(params: {
+  id: string;
+  title: string;
+  sourceUri: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  communityId?: string | null;
+  communityName?: string | null;
+  category?: string;
+}): Promise<OfflineResourceRecord | null> {
+  if (typeof FileSystem.copyAsync !== 'function') return null;
+  try {
+    const dir = getOfflineDir();
+    const dirInfo = await FileSystem.getInfoAsync(dir);
+    if (!dirInfo.exists) {
+      await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+    }
+    const ext = sanitizeExt(params.originalName);
+    const targetUri = `${dir}${params.id}.${ext}`;
+    if (params.sourceUri !== targetUri) {
+      await FileSystem.copyAsync({ from: params.sourceUri, to: targetUri });
+    }
+    const verified = await FileSystem.getInfoAsync(targetUri);
+    if (!verified.exists) return null;
+
+    const record: OfflineResourceRecord = {
+      id: params.id,
+      title: params.title,
+      communityId: params.communityId ?? null,
+      communityName: params.communityName ?? null,
+      category: params.category ?? 'CHAT',
+      mimeType: params.mimeType,
+      localUri: targetUri,
+      sizeBytes: 'size' in verified && typeof verified.size === 'number' && verified.size > 0 ? verified.size : params.sizeBytes,
+      lastPage: 1,
+      downloadedAt: new Date().toISOString(),
+    };
+
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO offline_resources
+        (id, title, community_id, community_name, category, mime_type, local_uri, size_bytes, last_page, downloaded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        record.id,
+        record.title,
+        record.communityId,
+        record.communityName,
+        record.category,
+        record.mimeType,
+        record.localUri,
+        record.sizeBytes,
+        record.lastPage,
+        record.downloadedAt,
+      ],
+    );
+    emitOfflineChange(params.id);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
 export async function downloadResourceForOffline(
   resource: StudyResourceDTO,
   onProgress?: (percent: number) => void,

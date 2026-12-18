@@ -256,6 +256,7 @@ export function serializeMessage(msg: FullMessageRecord, currentUserId?: string)
     conversationId: msg.conversationId,
     senderId: msg.senderId,
     sender: serializeUser(msg.sender),
+    clientMessageId: msg.clientMessageId ?? null,
     replyToId: msg.replyToId,
     replyTo: msg.replyTo
       ? {

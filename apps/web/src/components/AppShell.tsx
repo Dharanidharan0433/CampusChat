@@ -14,7 +14,7 @@ import {
   Sun,
   Users,
 } from 'lucide-react';
-import type { MessageDTO, NotificationDTO, PollDTO } from '@mca/shared';
+import type { MessageDTO, NotificationDTO, PollDTO, PublicUserDTO } from '@mca/shared';
 import { apiFetch } from '../lib/api';
 import { connectSocket } from '../lib/socket';
 import { useAppStore } from '../stores/useAppStore';
@@ -74,14 +74,32 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!user) return;
     const socket = connectSocket(user.id);
 
-    const onMessageNew = ({ message }: { message: MessageDTO }) => {
+    let flushingOutbox = false;
+
+    const onMessageNew = ({
+      message,
+      clientTempId,
+    }: {
+      message: MessageDTO;
+      clientTempId?: string;
+    }) => {
+      const matchedTempId = clientTempId ?? message.clientMessageId ?? null;
+      if (matchedTempId) {
+        useAppStore.getState().removePendingMessage(message.conversationId, matchedTempId);
+      }
       let cachedUpdated = false;
       queryClient.setQueryData<{ messages: MessageDTO[]; nextCursor: string | null }>(
         ['messages', message.conversationId],
         (prev) => {
           if (!prev) return prev;
           cachedUpdated = true;
-          if (prev.messages.some((m) => m.id === message.id)) return prev;
+          if (
+            prev.messages.some(
+              (m) => m.id === message.id || (matchedTempId && m.clientMessageId === matchedTempId),
+            )
+          ) {
+            return prev;
+          }
           return { ...prev, messages: [...prev.messages, message] };
         },
       );
@@ -301,6 +319,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     const onConversationUpdated = () => {
       void queryClient.invalidateQueries({ queryKey: ['conversations'] });
       void queryClient.invalidateQueries({ queryKey: ['communities'] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
     };
 
     const onContactsUpdated = () => {
@@ -313,15 +332,34 @@ export function AppShell({ children }: { children: ReactNode }) {
       void queryClient.invalidateQueries({ queryKey: ['subject-announcements', communityId] });
     };
 
+    const onProfileUpdated = (payload: { userId?: string }) => {
+      if (payload.userId === user.id) {
+        void apiFetch<{ user: PublicUserDTO }>('/api/v1/auth/me')
+          .then((res) => useAppStore.getState().setUser(res.user))
+          .catch(() => undefined);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      void queryClient.invalidateQueries({ queryKey: ['communities'] });
+    };
+
     const onConnect = () => {
       void queryClient.invalidateQueries({ queryKey: ['conversations'] });
       void queryClient.invalidateQueries({ queryKey: ['communities'] });
       void queryClient.invalidateQueries({ queryKey: ['messages'] });
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
 
+      if (flushingOutbox) return;
+      flushingOutbox = true;
+
       // Automatically flush locally persisted offline outbound messages upon reconnect
       const state = useAppStore.getState();
       const entries = Object.values(state.pendingByConv).flat();
+      let remaining = entries.filter((p) => p.status === 'FAILED' || p.status === 'SENDING').length;
+      if (remaining === 0) {
+        flushingOutbox = false;
+        return;
+      }
       for (const pending of entries) {
         if (pending.status === 'FAILED' || pending.status === 'SENDING') {
           socket.emit(
@@ -334,13 +372,22 @@ export function AppShell({ children }: { children: ReactNode }) {
               clientTempId: pending.clientTempId,
             },
             (ack) => {
+              remaining -= 1;
+              if (remaining <= 0) flushingOutbox = false;
               if (ack.ok && ack.data) {
                 const delivered = ack.data.message;
                 queryClient.setQueryData<{ messages: MessageDTO[]; nextCursor: string | null }>(
                   ['messages', pending.conversationId],
                   (prev) => {
                     if (!prev) return { messages: [delivered], nextCursor: null };
-                    if (prev.messages.some((m) => m.id === delivered.id)) return prev;
+                    if (
+                      prev.messages.some(
+                        (m) =>
+                          m.id === delivered.id || m.clientMessageId === pending.clientTempId,
+                      )
+                    ) {
+                      return prev;
+                    }
                     return { ...prev, messages: [...prev.messages, delivered] };
                   },
                 );
@@ -371,6 +418,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     socket.on('announcement:updated', onAnnouncementSync);
     socket.on('announcement:deleted', onAnnouncementSync);
     socket.on('announcement:read', onAnnouncementSync);
+    socket.on('profile:updated', onProfileUpdated);
 
     return () => {
       socket.off('connect', onConnect);
@@ -392,6 +440,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       socket.off('announcement:updated', onAnnouncementSync);
       socket.off('announcement:deleted', onAnnouncementSync);
       socket.off('announcement:read', onAnnouncementSync);
+      socket.off('profile:updated', onProfileUpdated);
     };
   }, [user, queryClient, setTyping, setUserPresence]);
 

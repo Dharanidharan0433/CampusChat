@@ -213,11 +213,11 @@ export default function VerifyEmailScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flexGrow: 1, justifyContent: 'center', padding: 20 },
-  card: { borderRadius: 20, borderWidth: 1, padding: 20, gap: 12 },
-  heading: { fontSize: 24, fontWeight: '800' },
-  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, minHeight: 48, fontSize: 16 },
-  button: { borderRadius: 12, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
-  outlineBtn: { borderWidth: 1, borderRadius: 12, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 16 },
+  container: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 16 },
+  card: { borderRadius: 20, borderWidth: 1, padding: 22, gap: 14 },
+  heading: { fontSize: 26, fontWeight: '800' },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 16, minHeight: 52, fontSize: 16 },
+  button: { borderRadius: 12, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
+  outlineBtn: { borderWidth: 1, borderRadius: 12, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
+  buttonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 17 },
 });

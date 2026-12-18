@@ -135,7 +135,7 @@ export default function LibraryScreen() {
         uri: asset.uri,
         fileName: asset.name,
         mimeType: asset.mimeType ?? 'application/pdf',
-        sizeBytes: asset.size ?? 1024,
+        ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
       });
       await mobileFetch('/api/v1/resources', {
         method: 'POST',

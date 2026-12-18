@@ -26,7 +26,6 @@ export function UpdatesPage() {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [subjectId, setSubjectId] = useState<string>('');
   const [category, setCategory] = useState<'' | AnnouncementCategory>('');
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | null>(null);
 
   const communitiesQuery = useQuery({
@@ -259,51 +258,6 @@ export function UpdatesPage() {
 
                 {ann.attachment && (
                   <AttachmentCard attachment={ann.attachment} onOpen={() => undefined} />
-                )}
-
-                {ann.replies.length > 0 && (
-                  <div className="space-y-1.5 pt-2 border-t border-[var(--border-color)]">
-                    <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                      Replies ({ann.replies.length})
-                    </div>
-                    {ann.replies.map((rep) => (
-                      <div key={rep.id} className="surface-subtle rounded-xl p-2.5 text-xs">
-                        <span className="font-semibold">{rep.author.displayName}: </span>
-                        <span>{rep.body}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {ann.allowReplies && (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      const body = (replyDrafts[ann.id] ?? '').trim();
-                      if (!body) return;
-                      await apiFetch(`/api/v1/announcements/${ann.id}/replies`, {
-                        method: 'POST',
-                        body: JSON.stringify({ body }),
-                      });
-                      setReplyDrafts((p) => ({ ...p, [ann.id]: '' }));
-                      void queryClient.invalidateQueries({ queryKey: ['updates'] });
-                      void queryClient.invalidateQueries({ queryKey: ['subject-announcements', ann.communityId] });
-                    }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      value={replyDrafts[ann.id] ?? ''}
-                      onChange={(e) => setReplyDrafts((p) => ({ ...p, [ann.id]: e.target.value }))}
-                      placeholder="Reply to update..."
-                      className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3.5 py-1.5 rounded-xl bg-[#18181B] dark:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold"
-                    >
-                      Reply
-                    </button>
-                  </form>
                 )}
               </article>
             ))}

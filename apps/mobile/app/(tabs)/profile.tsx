@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -105,6 +105,14 @@ export default function SettingsScreen() {
   const [deleteOtpSent, setDeleteOtpSent] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoUploadProgress, setPhotoUploadProgress] = useState<number | null>(null);
+  const [pendingAvatar, setPendingAvatar] = useState<{
+    uri: string;
+    fileName: string;
+    mimeType: string;
+  } | null>(null);
+  const [photoFailed, setPhotoFailed] = useState(false);
+  const photoAbortRef = useRef<AbortController | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -160,9 +168,49 @@ export default function SettingsScreen() {
         body: JSON.stringify(payload),
       });
       setUser(res.user);
+      if (payload.avatarUrl !== undefined || payload.displayName !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-contacts'] });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
+      }
       if (message) setStatusMsg(message);
     } catch (err) {
       setErrorMsg(err instanceof MobileApiError ? err.message : 'Unable to save settings');
+    }
+  }
+
+  async function uploadSelectedProfilePhoto(target: { uri: string; fileName: string; mimeType: string }) {
+    photoAbortRef.current?.abort();
+    const controller = new AbortController();
+    photoAbortRef.current = controller;
+    setPendingAvatar(target);
+    setPhotoFailed(false);
+    setUploadingPhoto(true);
+    setPhotoUploadProgress(5);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const uploaded = await uploadMobileFile({
+        uri: target.uri,
+        fileName: target.fileName,
+        mimeType: target.mimeType,
+        onProgress: setPhotoUploadProgress,
+        signal: controller.signal,
+      });
+      await patchUser({ avatarUrl: uploaded.url }, 'Profile photo updated.');
+      setPendingAvatar(null);
+    } catch (err) {
+      if (err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED') {
+        setPendingAvatar(null);
+        setStatusMsg('Profile photo upload cancelled.');
+      } else {
+        setPhotoFailed(true);
+        setErrorMsg(err instanceof MobileApiError ? err.message : 'Unable to upload profile photo');
+      }
+    } finally {
+      photoAbortRef.current = null;
+      setUploadingPhoto(false);
+      setPhotoUploadProgress(null);
     }
   }
 
@@ -182,20 +230,11 @@ export default function SettingsScreen() {
     });
     if (picked.canceled || !picked.assets?.[0]) return;
     const asset = picked.assets[0];
-    setUploadingPhoto(true);
-    try {
-      const uploaded = await uploadMobileFile({
-        uri: asset.uri,
-        fileName: asset.fileName ?? `avatar-${Date.now()}.jpg`,
-        mimeType: asset.mimeType ?? 'image/jpeg',
-        sizeBytes: asset.fileSize ?? 50_000,
-      });
-      await patchUser({ avatarUrl: uploaded.url }, 'Profile photo updated.');
-    } catch (err) {
-      setErrorMsg(err instanceof MobileApiError ? err.message : 'Unable to upload profile photo');
-    } finally {
-      setUploadingPhoto(false);
-    }
+    await uploadSelectedProfilePhoto({
+      uri: asset.uri,
+      fileName: asset.fileName ?? `avatar-${Date.now()}.jpg`,
+      mimeType: asset.mimeType ?? 'image/jpeg',
+    });
   }
 
   async function handleLinkPhone() {
@@ -441,7 +480,11 @@ export default function SettingsScreen() {
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Edit Profile</Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <UserAvatar name={displayName || user?.displayName || 'CC'} uri={user?.avatarUrl} size={60} />
+                <UserAvatar
+                  name={displayName || user?.displayName || 'CC'}
+                  uri={pendingAvatar?.uri ?? user?.avatarUrl}
+                  size={60}
+                />
                 <View style={{ flexDirection: 'row', gap: 8, flex: 1, flexWrap: 'wrap' }}>
                   <Pressable
                     onPress={() => void handlePickProfilePhoto()}
@@ -449,10 +492,41 @@ export default function SettingsScreen() {
                     style={{ paddingHorizontal: 14, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: colors.border, justifyContent: 'center' }}
                   >
                     <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
-                      {uploadingPhoto ? 'Uploading...' : user?.avatarUrl ? 'Change Photo' : 'Upload Photo'}
+                      {uploadingPhoto
+                        ? `Uploading ${photoUploadProgress ?? 0}%`
+                        : user?.avatarUrl
+                          ? 'Change Photo'
+                          : 'Upload Photo'}
                     </Text>
                   </Pressable>
-                  {user?.avatarUrl && (
+                  {uploadingPhoto && (
+                    <Pressable
+                      onPress={() => photoAbortRef.current?.abort()}
+                      style={{ paddingHorizontal: 12, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: colors.danger, justifyContent: 'center' }}
+                    >
+                      <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Cancel</Text>
+                    </Pressable>
+                  )}
+                  {!uploadingPhoto && photoFailed && pendingAvatar && (
+                    <>
+                      <Pressable
+                        onPress={() => void uploadSelectedProfilePhoto(pendingAvatar)}
+                        style={{ paddingHorizontal: 12, minHeight: 40, borderRadius: 10, backgroundColor: colors.primary, justifyContent: 'center' }}
+                      >
+                        <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>Retry</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          setPendingAvatar(null);
+                          setPhotoFailed(false);
+                        }}
+                        style={{ paddingHorizontal: 10, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: colors.border, justifyContent: 'center' }}
+                      >
+                        <Text style={{ color: colors.muted, fontWeight: '600', fontSize: 13 }}>Discard</Text>
+                      </Pressable>
+                    </>
+                  )}
+                  {user?.avatarUrl && !uploadingPhoto && (
                     <Pressable
                       onPress={() => void patchUser({ avatarUrl: null }, 'Profile photo removed.')}
                       disabled={uploadingPhoto}

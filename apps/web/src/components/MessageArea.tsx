@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { AttachmentDTO, CommunityDTO, ConversationDTO, MessageDTO } from '@mca/shared';
 import { apiFetch, resolveFileUrl, uploadFileAttachment } from '../lib/api';
+import { saveUploadedFileLocally } from '../lib/offlineFiles';
 import { AttachmentCard } from './AttachmentCard';
 import { useAppStore, type LocalPendingMessage } from '../stores/useAppStore';
 import { Avatar } from './ui';
@@ -293,6 +294,7 @@ export function MessageArea({
           signal: controller.signal,
           onProgress: (pct) => setUploadProgress(pct),
         });
+        await saveUploadedFileLocally(uploaded, file);
         setAttachments((prev) => [...prev, uploaded]);
       }
       setUploadProgress(100);

@@ -186,8 +186,8 @@ export function MobilePasswordFields({
 }
 
 const styles = StyleSheet.create({
-  pwdWrap: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 12, minHeight: 48 },
-  pwdInput: { flex: 1, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
-  eyeBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  pwdWrap: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 12, minHeight: 52 },
+  pwdInput: { flex: 1, paddingHorizontal: 16, paddingVertical: 14, fontSize: 16 },
+  eyeBtn: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
   track: { height: 6, width: '100%', borderRadius: 4, overflow: 'hidden' },
 });

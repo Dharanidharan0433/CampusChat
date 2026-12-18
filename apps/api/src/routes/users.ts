@@ -282,6 +282,26 @@ usersRouter.patch('/me', async (req, res) => {
     await reconcileContactsForTargetUser(updated.id);
   }
 
+  if (input.avatarUrl !== undefined || input.displayName !== undefined) {
+    const io = getSocketServer();
+    if (io) {
+      io.to(`user:${updated.id}`).emit('profile:updated', {
+        userId: updated.id,
+        avatarUrl: updated.avatarUrl,
+        displayName: updated.displayName,
+      });
+      const memberships = await prisma.conversationParticipant.findMany({
+        where: { userId: updated.id },
+        select: { conversationId: true },
+      });
+      for (const m of memberships) {
+        io.to(`conv:${m.conversationId}`).emit('conversation:updated', {
+          conversationId: m.conversationId,
+        });
+      }
+    }
+  }
+
   invalidateAuthCacheForUser(updated.id);
   res.json({ user: serializeUser(updated, true, agg._sum.sizeBytes ?? 0) });
 });

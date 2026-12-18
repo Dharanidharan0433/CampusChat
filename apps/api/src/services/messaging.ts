@@ -2,7 +2,7 @@ import type { Server } from 'socket.io';
 import type { ClientToServerEvents, MessageDTO, ServerToClientEvents } from '@mca/shared';
 import { BadRequestError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { publicUserSelect, serializeMessage } from '../lib/serializers.js';
+import { type FullMessageRecord, publicUserSelect, serializeMessage } from '../lib/serializers.js';
 import { dispatchNotifications } from './notifications.js';
 import { assertConversationAccess } from './permissions.js';
 
@@ -105,47 +105,73 @@ export async function createPersistedMessage(params: {
   const messageType = params.body.trim().length === 0 && attachmentIds.length > 0 ? 'FILE' : 'TEXT';
 
   // NOTE: Delivery receipts are NOT synthesized here; recipients emit message:delivered upon real receipt.
-  const saved = await prisma.$transaction(async (tx) => {
-    const created = await tx.message.create({
-      data: {
-        conversationId: params.conversationId,
-        senderId: params.senderId,
-        body: params.body,
-        type: messageType,
-        clientMessageId: params.clientTempId ?? null,
-        replyToId: params.replyToId ?? null,
-        forwardedFromId: params.forwardedFromId ?? null,
-      },
-    });
-
-    if (attachmentIds.length > 0) {
-      await tx.attachment.updateMany({
-        where: { id: { in: attachmentIds }, uploaderId: params.senderId },
-        data: { messageId: created.id },
+  let saved: FullMessageRecord;
+  try {
+    saved = await prisma.$transaction(async (tx) => {
+      const created = await tx.message.create({
+        data: {
+          conversationId: params.conversationId,
+          senderId: params.senderId,
+          body: params.body,
+          type: messageType,
+          clientMessageId: params.clientTempId ?? null,
+          replyToId: params.replyToId ?? null,
+          forwardedFromId: params.forwardedFromId ?? null,
+        },
       });
+
+      if (attachmentIds.length > 0) {
+        await tx.attachment.updateMany({
+          where: { id: { in: attachmentIds }, uploaderId: params.senderId },
+          data: { messageId: created.id },
+        });
+      }
+
+      await tx.conversation.update({
+        where: { id: params.conversationId },
+        data: { lastMessageAt: now },
+      });
+
+      // Re-open conversation in chat list for any participant who previously deleted it locally
+      await tx.conversationParticipant.updateMany({
+        where: { conversationId: params.conversationId, deletedAt: { not: null } },
+        data: { deletedAt: null },
+      });
+
+      await tx.conversationParticipant.updateMany({
+        where: { conversationId: params.conversationId, userId: params.senderId },
+        data: { lastReadAt: now, lastReadMessageId: created.id, markedUnread: false },
+      });
+
+      return tx.message.findUniqueOrThrow({
+        where: { id: created.id },
+        include: fullMessageInclude,
+      });
+    });
+  } catch (err) {
+    if (
+      params.clientTempId &&
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: string }).code === 'P2002'
+    ) {
+      const existing = await prisma.message.findUnique({
+        where: {
+          conversationId_senderId_clientMessageId: {
+            conversationId: params.conversationId,
+            senderId: params.senderId,
+            clientMessageId: params.clientTempId,
+          },
+        },
+        include: fullMessageInclude,
+      });
+      if (existing) {
+        return serializeMessage(existing, params.senderId);
+      }
     }
-
-    await tx.conversation.update({
-      where: { id: params.conversationId },
-      data: { lastMessageAt: now },
-    });
-
-    // Re-open conversation in chat list for any participant who previously deleted it locally
-    await tx.conversationParticipant.updateMany({
-      where: { conversationId: params.conversationId, deletedAt: { not: null } },
-      data: { deletedAt: null },
-    });
-
-    await tx.conversationParticipant.updateMany({
-      where: { conversationId: params.conversationId, userId: params.senderId },
-      data: { lastReadAt: now, lastReadMessageId: created.id, markedUnread: false },
-    });
-
-    return tx.message.findUniqueOrThrow({
-      where: { id: created.id },
-      include: fullMessageInclude,
-    });
-  });
+    throw err;
+  }
 
   const dto = serializeMessage(saved);
 

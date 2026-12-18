@@ -5,7 +5,9 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, Appearance, AppState, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import type { ConversationDTO, MessageDTO } from '@mca/shared';
+import type { ConversationDTO, MessageDTO, PublicUserDTO } from '@mca/shared';
+import { mobileFetch } from '../src/lib/api';
+import { removeOutboundMessage } from '../src/lib/offlineDb';
 import {
   registerForCampusPushNotifications,
   subscribeNotificationResponses,
@@ -80,6 +82,10 @@ export default function RootLayout() {
 
       const onMessageNew = (payload: { message: MessageDTO; clientTempId?: string }) => {
         const convId = payload.message.conversationId;
+        const matchTempId = payload.clientTempId ?? payload.message.clientMessageId ?? null;
+        if (matchTempId) {
+          void removeOutboundMessage(matchTempId).catch(() => undefined);
+        }
         queryClient.setQueryData<{
           conversation?: ConversationDTO;
           messages: MessageDTO[];
@@ -87,7 +93,9 @@ export default function RootLayout() {
         }>(['mobile-messages', convId], (old) => {
           if (!old) return old;
           const filtered = old.messages.filter(
-            (m) => m.id !== payload.message.id && (!payload.clientTempId || m.id !== payload.clientTempId),
+            (m) =>
+              m.id !== payload.message.id &&
+              (!matchTempId || (m.id !== matchTempId && m.clientMessageId !== matchTempId)),
           );
           return { ...old, messages: [...filtered, payload.message] };
         });
@@ -151,6 +159,53 @@ export default function RootLayout() {
 
       const onConversationUpdated = () => {
         void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
+      };
+
+      const onReceiptUpdate = (payload: {
+        conversationId: string;
+        userId: string;
+        messageIds: string[];
+        status: 'DELIVERED' | 'READ';
+      }) => {
+        const idSet = new Set(payload.messageIds);
+        queryClient.setQueryData<{
+          conversation?: ConversationDTO;
+          messages: MessageDTO[];
+          nextCursor: string | null;
+        }>(['mobile-messages', payload.conversationId], (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            messages: old.messages.map((m) => {
+              if (!idSet.has(m.id)) return m;
+              const delivered = new Set(m.receipts.deliveredToUserIds);
+              const read = new Set(m.receipts.readByUserIds);
+              delivered.add(payload.userId);
+              if (payload.status === 'READ') read.add(payload.userId);
+              return {
+                ...m,
+                receipts: {
+                  deliveredToUserIds: Array.from(delivered),
+                  readByUserIds: Array.from(read),
+                  deliveredCount: delivered.size,
+                  readCount: read.size,
+                },
+              };
+            }),
+          };
+        });
+      };
+
+      const onProfileUpdated = (payload: { userId?: string }) => {
+        if (payload.userId === user.id) {
+          void mobileFetch<{ user: PublicUserDTO }>('/api/v1/auth/me')
+            .then((res) => useMobileStore.getState().setUser(res.user))
+            .catch(() => undefined);
+        }
+        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-contacts'] });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
       };
 
       const onNotification = () => {
@@ -187,6 +242,8 @@ export default function RootLayout() {
       socket.on('announcement:updated', onAnnouncementSync);
       socket.on('announcement:deleted', onAnnouncementSync);
       socket.on('announcement:read', onAnnouncementSync);
+      socket.on('receipt:update', onReceiptUpdate);
+      socket.on('profile:updated', onProfileUpdated);
 
       cleanupSocketHandlers = () => {
         socket.off('message:new', onMessageNew);
@@ -202,6 +259,8 @@ export default function RootLayout() {
         socket.off('announcement:updated', onAnnouncementSync);
         socket.off('announcement:deleted', onAnnouncementSync);
         socket.off('announcement:read', onAnnouncementSync);
+        socket.off('receipt:update', onReceiptUpdate);
+        socket.off('profile:updated', onProfileUpdated);
       };
     });
 

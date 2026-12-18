@@ -264,9 +264,10 @@ export function ConversationInfoSheet({
         uri: asset.uri,
         fileName: asset.fileName ?? `group-${Date.now()}.jpg`,
         mimeType: asset.mimeType ?? 'image/jpeg',
-        sizeBytes: asset.fileSize ?? 50_000,
+        ...(typeof asset.fileSize === 'number' && asset.fileSize > 0 ? { sizeBytes: asset.fileSize } : {}),
       });
       await patchGroupMutation.mutateAsync({ avatarUrl: uploaded.url });
+      await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
     } catch (err) {
       Alert.alert('Photo update failed', err instanceof Error ? err.message : 'Unable to upload photo');
     } finally {

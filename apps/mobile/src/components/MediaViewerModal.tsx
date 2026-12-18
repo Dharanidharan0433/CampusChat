@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Modal, Pressable, SafeAreaView, Share, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Pressable, SafeAreaView, Share, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import type { AttachmentDTO } from '@mca/shared';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { resolveMobileFileUrl } from '../lib/api';
 import { getAccessToken, getCachedAccessTokenSync } from '../lib/authStorage';
+import { downloadFileToOffline, openOfflineFileRecord } from '../lib/offlineDb';
 import { useMobileStore } from '../stores/useMobileStore';
 import { AuthenticatedImage } from './BrandHeader';
 
@@ -19,14 +21,44 @@ export function ImageLightboxModal({
   visible,
   uri,
   title,
+  attachment,
   onClose,
 }: {
   visible: boolean;
   uri: string | null;
   title?: string;
+  attachment?: AttachmentDTO;
   onClose: () => void;
 }) {
+  const [saving, setSaving] = useState(false);
+
   if (!visible || !uri) return null;
+
+  async function handleSaveImage() {
+    if (!uri || saving) return;
+    setSaving(true);
+    try {
+      if (attachment) {
+        const record = await downloadFileToOffline({
+          id: attachment.id,
+          title: title ?? attachment.originalName,
+          url: attachment.url,
+          originalName: attachment.originalName,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+          category: 'CHAT',
+        });
+        await openOfflineFileRecord(record).catch(() => undefined);
+      } else {
+        await Share.share({ url: resolveMobileFileUrl(uri), title: title ?? 'Image' });
+      }
+      Alert.alert('Saved', 'Image saved for offline access.');
+    } catch (err) {
+      Alert.alert('Save failed', err instanceof Error ? err.message : 'Could not save image');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -43,22 +75,38 @@ export function ImageLightboxModal({
           <Pressable
             onPress={onClose}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 6, padding: 6 }}
+            accessibilityLabel="Close image viewer"
           >
             <Ionicons name="close" size={24} color="#FFFFFF" />
-            <Text style={{ color: '#FFFFFF', fontWeight: '600', maxWidth: 220 }} numberOfLines={1}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '600', maxWidth: 200 }} numberOfLines={1}>
               {title ?? 'Image'}
             </Text>
           </Pressable>
-          <Pressable
-            onPress={() => {
-              void Share.share({ message: resolveMobileFileUrl(uri), title: title ?? 'Image' }).catch(
-                () => undefined,
-              );
-            }}
-            style={{ padding: 6 }}
-          >
-            <Ionicons name="share-outline" size={22} color="#FFFFFF" />
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Pressable
+              onPress={() => void handleSaveImage()}
+              disabled={saving}
+              style={{ padding: 6 }}
+              accessibilityLabel="Save image"
+            >
+              {saving ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Ionicons name="download-outline" size={22} color="#FFFFFF" />
+              )}
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                void Share.share({ message: resolveMobileFileUrl(uri), url: resolveMobileFileUrl(uri), title: title ?? 'Image' }).catch(
+                  () => undefined,
+                );
+              }}
+              style={{ padding: 6 }}
+              accessibilityLabel="Share image"
+            >
+              <Ionicons name="share-outline" size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
         </View>
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 12 }}>
           <AuthenticatedImage

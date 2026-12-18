@@ -3,7 +3,6 @@ import {
   CreateSubjectAnnouncementSchema,
   UpdateSubjectAnnouncementSchema,
 } from '@mca/shared';
-import { z } from 'zod';
 import { ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { publicUserSelect, serializeSubjectAnnouncement } from '../lib/serializers.js';
@@ -338,33 +337,11 @@ announcementsRouter.post('/:id/replies', async (req, res) => {
   const existing = await prisma.subjectAnnouncement.findUnique({ where: { id: req.params.id } });
   if (!existing) throw new NotFoundError('Announcement not found');
   await assertCommunityMember(userId, existing.communityId);
-  if (!existing.allowReplies) {
-    throw new ForbiddenError('Replies are disabled for this official announcement');
-  }
 
-  const { body } = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
-  const reply = await prisma.announcementReply.create({
-    data: {
-      announcementId: existing.id,
-      authorId: userId,
-      body,
-    },
-    include: { author: { select: publicUserSelect } },
-  });
-
-  res.status(201).json({
-    reply: {
-      id: reply.id,
-      author: serializeSubjectAnnouncement(
-        {
-          ...existing,
-          author: reply.author,
-          attachment: null,
-          reads: [],
-          replies: [reply],
-        },
-        userId,
-      ).replies[0],
+  res.status(410).json({
+    error: {
+      code: 'REPLIES_RETIRED',
+      message: 'Update replies have been retired. Use Subject Chat for discussion.',
     },
   });
 });

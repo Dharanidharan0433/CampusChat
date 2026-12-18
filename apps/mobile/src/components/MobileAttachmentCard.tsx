@@ -64,6 +64,7 @@ export function MobileAttachmentCard({
       <>
         <Pressable
           onPress={() => setImageOpen(true)}
+          accessibilityLabel={`View image ${attachment.originalName}`}
           style={{
             marginTop: 6,
             borderRadius: 12,
@@ -74,43 +75,15 @@ export function MobileAttachmentCard({
         >
           <AuthenticatedImage
             uri={state.record?.localUri ?? attachment.url}
-            style={{ width: 220, height: 180, backgroundColor: colors.subtle }}
+            style={{ width: 224, height: 192, backgroundColor: colors.subtle }}
             resizeMode="cover"
           />
-          <View
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              backgroundColor: invertedBubble ? 'rgba(0,0,0,0.22)' : colors.subtle,
-            }}
-          >
-            <Text
-              numberOfLines={1}
-              style={{
-                flex: 1,
-                fontSize: 11,
-                color: invertedBubble ? '#FFFFFF' : colors.muted,
-                fontWeight: '600',
-              }}
-            >
-              {title ?? attachment.originalName}
-            </Text>
-            {state.status === 'downloaded' ? (
-              <Ionicons name="checkmark-circle" size={14} color={invertedBubble ? '#FFFFFF' : colors.success} />
-            ) : (
-              <Pressable onPress={startDownload} hitSlop={8}>
-                <Ionicons name="download-outline" size={15} color={invertedBubble ? '#FFFFFF' : colors.primary} />
-              </Pressable>
-            )}
-          </View>
         </Pressable>
         <ImageLightboxModal
           visible={imageOpen}
           uri={state.record?.localUri ?? attachment.url}
           title={title ?? attachment.originalName}
+          attachment={attachment}
           onClose={() => setImageOpen(false)}
         />
       </>
@@ -202,7 +175,17 @@ export function MobileAttachmentCard({
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
           <Ionicons
-            name={attachment.mimeType === 'application/pdf' ? 'document-text-outline' : 'attach-outline'}
+            name={
+              attachment.mimeType === 'application/pdf'
+                ? 'document-text-outline'
+                : attachment.mimeType.includes('presentation') || attachment.mimeType.includes('powerpoint')
+                  ? 'easel-outline'
+                  : attachment.mimeType.includes('spreadsheet') || attachment.mimeType.includes('excel') || attachment.mimeType === 'text/csv'
+                    ? 'grid-outline'
+                    : attachment.mimeType.includes('zip')
+                      ? 'archive-outline'
+                      : 'document-outline'
+            }
             size={20}
             color={invertedBubble ? '#FFFFFF' : colors.primary}
           />
