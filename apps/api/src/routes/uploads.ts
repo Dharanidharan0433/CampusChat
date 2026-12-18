@@ -2,10 +2,10 @@ import express, { Router } from 'express';
 import { ALLOWED_UPLOAD_MIME_TYPES, PresignUploadSchema } from '@mca/shared';
 import { env } from '../config/env.js';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../lib/errors.js';
-import { ACCESS_COOKIE_NAME, verifyAccessToken } from '../lib/jwt.js';
+import { ACCESS_COOKIE_NAME } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
 import { serializeAttachment } from '../lib/serializers.js';
-import { isUserVerificationSatisfied, isVerificationRequired, requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
+import { isUserVerificationSatisfied, isVerificationRequired, requireAuth, requireVerifiedEmail, resolveAuthenticatedAccessToken } from '../middleware/auth.js';
 import { assertConversationAccess, COMMUNITY_MANAGER_ROLES, isBlockedBetween } from '../services/permissions.js';
 import {
   buildStorageKey,
@@ -38,34 +38,9 @@ async function resolveViewerUserId(
 
   const jwt = cookieToken || bearerToken;
   if (jwt) {
-    try {
-      const payload = verifyAccessToken(jwt);
-      const session = await prisma.session.findUnique({
-        where: { id: payload.sessionId },
-        select: {
-          revokedAt: true,
-          expiresAt: true,
-          user: {
-            select: {
-              isSuspended: true,
-              email: true,
-              emailVerifiedAt: true,
-              phoneVerifiedAt: true,
-            },
-          },
-        },
-      });
-      if (
-        session &&
-        !session.revokedAt &&
-        session.expiresAt > new Date() &&
-        !session.user.isSuspended &&
-        (!isVerificationRequired() || isUserVerificationSatisfied(session.user))
-      ) {
-        return payload.sub;
-      }
-    } catch {
-      // Fallback to signed query token
+    const authUser = await resolveAuthenticatedAccessToken(jwt);
+    if (authUser && (!isVerificationRequired() || isUserVerificationSatisfied(authUser))) {
+      return authUser.id;
     }
   }
 
@@ -250,6 +225,8 @@ uploadsRouter.post('/presign', requireAuth, requireVerifiedEmail, async (req, re
       originalName: input.fileName,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,
+      durationMs: input.durationMs ?? null,
+      isVoiceNote: Boolean(input.isVoiceNote),
     },
   });
 
@@ -407,36 +384,50 @@ uploadsRouter.get('/files/:storageKey(*)', async (req, res) => {
   const viewerId = await resolveViewerUserId(req, storageKey);
   const attachment = await authorizeAttachmentRead(viewerId, storageKey);
 
-  if (attachment.studyResources.length > 0) {
+  const isRangeProbe =
+    typeof req.headers.range === 'string' && !req.headers.range.startsWith('bytes=0-');
+  if (attachment.studyResources.length > 0 && !isRangeProbe) {
     void prisma.studyResource.updateMany({
       where: { attachmentId: attachment.id },
       data: { downloadCount: { increment: 1 } },
     });
   }
 
-  const isSafeImage = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(
-    attachment.mimeType,
-  );
+  const isInlineMedia =
+    ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(attachment.mimeType) ||
+    attachment.mimeType.startsWith('audio/') ||
+    attachment.mimeType.startsWith('video/');
   if (!ALLOWED_UPLOAD_MIME_TYPES.includes(attachment.mimeType as (typeof ALLOWED_UPLOAD_MIME_TYPES)[number])) {
     throw new BadRequestError('Disallowed MIME type');
   }
 
+  const safeDownloadName = attachment.originalName.replace(/[\r\n"]/g, '');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', attachment.mimeType);
   res.setHeader(
     'Content-Disposition',
-    `${isSafeImage ? 'inline' : 'attachment'}; filename="${attachment.originalName.replace(/"/g, '')}"`,
+    `${isInlineMedia ? 'inline' : 'attachment'}; filename="${safeDownloadName}"`,
   );
 
   if (env.STORAGE_DRIVER === 's3') {
-    const obj = await readS3ObjectStream(storageKey);
+    const reqRange = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const obj = await readS3ObjectStream(storageKey, reqRange);
     if (!obj) {
       throw new NotFoundError('File missing from private object storage');
+    }
+    if (obj.contentRange) {
+      res.status(206);
+      res.setHeader('Content-Range', obj.contentRange);
     }
     if (obj.contentLength !== undefined) {
       res.setHeader('Content-Length', String(obj.contentLength));
     }
+    obj.stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
     obj.stream.pipe(res);
     return;
   }

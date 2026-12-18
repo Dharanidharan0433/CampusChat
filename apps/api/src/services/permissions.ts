@@ -173,12 +173,16 @@ export async function assertConversationAccess(
       throw new ForbiddenError('You are temporarily muted in this community', 'USER_MUTED');
     }
 
-    if (
-      conversation.isAnnouncementOnly &&
-      (!communityRole || !COMMUNITY_MANAGER_ROLES.includes(communityRole))
-    ) {
+    const canBypassRestrict =
+      (conversation.type === 'CHANNEL' &&
+        Boolean(communityRole && COMMUNITY_MANAGER_ROLES.includes(communityRole))) ||
+      (conversation.type === 'GROUP' && participant?.role === 'ADMIN');
+
+    if ((conversation.isAnnouncementOnly || conversation.postingPolicy === 'ADMINS_ONLY') && !canBypassRestrict) {
       throw new ForbiddenError(
-        'Only community moderators and admins can post in announcement channels',
+        conversation.type === 'GROUP'
+          ? 'Only group administrators can send messages right now'
+          : 'Only community moderators and admins can post in announcement channels',
         'ANNOUNCEMENT_ONLY',
       );
     }
@@ -195,4 +199,54 @@ export async function assertConversationAccess(
   }
 
   return { conversation, participant, communityRole, mutedUntil };
+}
+
+/**
+ * Batch conversation read access check (avoids N+1 assertConversationAccess loops on Library/Bookmarks lists).
+ */
+export async function getAccessibleConversationIds(
+  userId: string,
+  conversationIds: string[],
+): Promise<Set<string>> {
+  const uniqueIds = Array.from(new Set(conversationIds));
+  if (uniqueIds.length === 0) return new Set();
+
+  const [convs, parts] = await Promise.all([
+    prisma.conversation.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true, type: true, communityId: true, isPrivate: true },
+    }),
+    prisma.conversationParticipant.findMany({
+      where: { userId, conversationId: { in: uniqueIds } },
+      select: { conversationId: true },
+    }),
+  ]);
+
+  const partSet = new Set(parts.map((p) => p.conversationId));
+  const communityIds = Array.from(
+    new Set(convs.filter((c) => c.type === 'CHANNEL' && c.communityId).map((c) => c.communityId!)),
+  );
+  const memberships =
+    communityIds.length > 0
+      ? await prisma.communityMember.findMany({
+          where: { userId, communityId: { in: communityIds }, status: 'ACTIVE' },
+          select: { communityId: true, role: true },
+        })
+      : [];
+  const memberRoleMap = new Map(memberships.map((m) => [m.communityId, m.role]));
+
+  const accessible = new Set<string>();
+  for (const conv of convs) {
+    if (conv.type === 'CHANNEL' && conv.communityId) {
+      const role = memberRoleMap.get(conv.communityId);
+      if (!role) continue;
+      if (conv.isPrivate && !partSet.has(conv.id) && !COMMUNITY_ADMIN_ROLES.includes(role)) {
+        continue;
+      }
+      accessible.add(conv.id);
+    } else if (partSet.has(conv.id)) {
+      accessible.add(conv.id);
+    }
+  }
+  return accessible;
 }

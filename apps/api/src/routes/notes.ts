@@ -20,7 +20,7 @@ import {
 } from '../lib/serializers.js';
 import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import { fullMessageInclude } from '../services/messaging.js';
-import { assertCommunityMember, assertConversationAccess } from '../services/permissions.js';
+import { assertCommunityMember, getAccessibleConversationIds } from '../services/permissions.js';
 
 export const notesRouter = Router();
 notesRouter.use(requireAuth, requireVerifiedEmail);
@@ -195,16 +195,17 @@ notesRouter.get('/library', async (req, res) => {
     ).map((d) => d.messageId),
   );
 
+  const accessibleConvSet = await getAccessibleConversationIds(
+    userId,
+    messageBookmarks.map((mb) => mb.message.conversationId),
+  );
   const accessibleMessages = [];
   for (const mb of messageBookmarks) {
     if (mb.message.deletedAt || hiddenMsgIds.has(mb.messageId)) continue;
     const clearedAt = clearedByConv.get(mb.message.conversationId);
     if (clearedAt && mb.message.createdAt <= clearedAt) continue;
-    try {
-      await assertConversationAccess(userId, mb.message.conversationId);
+    if (accessibleConvSet.has(mb.message.conversationId)) {
       accessibleMessages.push(serializeBookmark(mb, userId));
-    } catch {
-      // Skip inaccessible conversations
     }
   }
 

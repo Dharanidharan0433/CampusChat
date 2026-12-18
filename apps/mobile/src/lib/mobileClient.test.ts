@@ -54,6 +54,17 @@ vi.mock('expo-sharing', () => ({
   shareAsync: vi.fn(async () => {}),
 }));
 
+vi.mock('expo-notifications', () => ({
+  setNotificationHandler: vi.fn(),
+  setNotificationChannelAsync: vi.fn(async () => {}),
+  getPermissionsAsync: vi.fn(async () => ({ status: 'granted' })),
+  requestPermissionsAsync: vi.fn(async () => ({ status: 'granted' })),
+  getExpoPushTokenAsync: vi.fn(async () => ({ data: 'ExponentPushToken[mock]' })),
+  getLastNotificationResponseAsync: vi.fn(async () => null),
+  addNotificationResponseReceivedListener: vi.fn(() => ({ remove: () => {} })),
+  AndroidImportance: { DEFAULT: 3 },
+}));
+
 vi.mock('expo-sqlite', () => ({
   openDatabaseAsync: vi.fn(async () => ({
     execAsync: vi.fn(async () => {}),
@@ -86,7 +97,8 @@ vi.mock('expo-sqlite', () => ({
 }));
 
 import { mobileFetch } from './api';
-import { getAccessToken, getRefreshToken, setAuthTokens } from './authStorage';
+import { getAccessToken, getCachedAccessTokenSync, getRefreshToken, setAuthTokens } from './authStorage';
+import { resolveNotificationLinkRoute } from './notifications';
 import { downloadResourceForOffline, getVerifiedOfflineResource, removeOfflineResource } from './offlineDb';
 import { useMobileStore } from '../stores/useMobileStore';
 
@@ -203,5 +215,22 @@ describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
 
     await removeOfflineResource('att-777');
     expect(await getVerifiedOfflineResource('att-777')).toBeNull();
+  });
+
+  it('V8 mobile regression: caches access token synchronously, supports System/Light/Dark themes, and resolves push notification routes', async () => {
+    await setAuthTokens({ accessToken: 'sync-tok', refreshToken: 'sync-ref' });
+    expect(getCachedAccessTokenSync()).toBe('sync-tok');
+
+    useMobileStore.getState().setThemeMode('dark');
+    expect(useMobileStore.getState().theme).toBe('dark');
+    expect(useMobileStore.getState().darkMode).toBe(true);
+
+    useMobileStore.getState().setThemeMode('system');
+    expect(useMobileStore.getState().themeMode).toBe('system');
+
+    expect(resolveNotificationLinkRoute('/chat/abc-123')).toBe('/chat/abc-123');
+    expect(resolveNotificationLinkRoute('/subjects/sub-456')).toBe('/subject/sub-456');
+    expect(resolveNotificationLinkRoute('/messages?conv=xyz')).toBe('/chat/xyz');
+    expect(resolveNotificationLinkRoute('/library')).toBe('/(tabs)/library');
   });
 });

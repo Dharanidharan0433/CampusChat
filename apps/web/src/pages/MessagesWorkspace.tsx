@@ -77,6 +77,7 @@ export function MessagesWorkspace({
   const [contextConvId, setContextConvId] = useState<string | null>(null);
 
   const [messageSearch, setMessageSearch] = useState('');
+  const [unreadSnapshotByConv, setUnreadSnapshotByConv] = useState<Record<string, number>>({});
   const [olderState, setOlderState] = useState<{
     convId: string;
     messages: MessageDTO[];
@@ -271,6 +272,12 @@ export function MessagesWorkspace({
   }, [activeConvId, queryClient]);
 
   const selectConversation = (id: string) => {
+    const existingConv = queryClient
+      .getQueryData<{ conversations: ConversationDTO[] }>(['conversations'])
+      ?.conversations.find((c) => c.id === id);
+    if (existingConv && existingConv.unreadCount > 0) {
+      setUnreadSnapshotByConv((prev) => ({ ...prev, [id]: existingConv.unreadCount }));
+    }
     setLocalConvId(id);
     setMobileListPref(false);
     setMessageSearch('');
@@ -781,6 +788,7 @@ export function MessagesWorkspace({
                         <button
                           type="button"
                           onClick={async () => {
+                            if (typeof window !== 'undefined' && !window.confirm('Clear all messages in this chat for yourself?')) return;
                             await apiFetch(`/api/v1/conversations/${conv.id}/clear`, { method: 'POST' });
                             setContextConvId(null);
                             await queryClient.invalidateQueries({ queryKey: ['messages', conv.id] });
@@ -794,6 +802,7 @@ export function MessagesWorkspace({
                         <button
                           type="button"
                           onClick={async () => {
+                            if (typeof window !== 'undefined' && !window.confirm('Remove this conversation from your chat list?')) return;
                             await apiFetch(`/api/v1/conversations/${conv.id}`, { method: 'DELETE' });
                             setContextConvId(null);
                             if (activeConvId === conv.id) setLocalConvId(null);
@@ -823,6 +832,7 @@ export function MessagesWorkspace({
           community={activeCommunity}
           messages={mergedMessages}
           pendingMessages={activeConvId ? pendingByConv[activeConvId] ?? [] : []}
+          initialUnreadCount={activeConvId ? unreadSnapshotByConv[activeConvId] : undefined}
           hasMore={Boolean(nextCursor)}
           searchQuery={messageSearch}
           searchResults={searchMessagesQuery.data?.messages ?? []}

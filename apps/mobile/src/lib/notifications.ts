@@ -65,3 +65,38 @@ export async function unregisterCampusPushToken(): Promise<void> {
     registeredToken = null;
   }
 }
+
+export function resolveNotificationLinkRoute(linkUrl?: string | null): string | null {
+  if (!linkUrl) return null;
+  const trimmed = linkUrl.trim();
+  if (trimmed.startsWith('/chat/')) return trimmed;
+  if (trimmed.startsWith('/subjects/')) return trimmed.replace('/subjects/', '/subject/');
+  if (trimmed.startsWith('/library')) return '/(tabs)/library';
+  if (trimmed.startsWith('/messages')) {
+    const match = /[?&](?:conv|conversationId)=([^&]+)/.exec(trimmed);
+    return match ? `/chat/${decodeURIComponent(match[1]!)}` : '/(tabs)/chats';
+  }
+  return null;
+}
+
+export function subscribeNotificationResponses(onRoute: (route: string) => void): () => void {
+  void Notifications.getLastNotificationResponseAsync()
+    .then((resp) => {
+      const data = resp?.notification.request.content.data as { linkUrl?: string; conversationId?: string } | undefined;
+      const target = data?.conversationId
+        ? `/chat/${data.conversationId}`
+        : resolveNotificationLinkRoute(data?.linkUrl);
+      if (target) onRoute(target);
+    })
+    .catch(() => undefined);
+
+  const sub = Notifications.addNotificationResponseReceivedListener((resp) => {
+    const data = resp.notification.request.content.data as { linkUrl?: string; conversationId?: string } | undefined;
+    const target = data?.conversationId
+      ? `/chat/${data.conversationId}`
+      : resolveNotificationLinkRoute(data?.linkUrl);
+    if (target) onRoute(target);
+  });
+
+  return () => sub.remove();
+}

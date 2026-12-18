@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, enhancement/chat-v2]
+    branches: [main, enhancement/chat-v2, enhancement/chat-v8]
   pull_request:
-    branches: [main, enhancement/chat-v2]
+    branches: [main, enhancement/chat-v2, enhancement/chat-v8]
 
 jobs:
   verify:

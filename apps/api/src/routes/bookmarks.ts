@@ -5,7 +5,7 @@ import { prisma } from '../lib/prisma.js';
 import { serializeBookmark } from '../lib/serializers.js';
 import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import { fullMessageInclude } from '../services/messaging.js';
-import { assertConversationAccess } from '../services/permissions.js';
+import { assertConversationAccess, getAccessibleConversationIds } from '../services/permissions.js';
 
 export const bookmarksRouter = Router();
 bookmarksRouter.use(requireAuth, requireVerifiedEmail);
@@ -36,17 +36,17 @@ bookmarksRouter.get('/', async (req, res) => {
     ).map((d) => d.messageId),
   );
 
+  const uniqueConvIds = Array.from(new Set(rows.map((r) => r.message.conversationId)));
+  const accessibleConvSet = await getAccessibleConversationIds(userId, uniqueConvIds);
+
   // Verify user still has conversation access for each bookmarked message
   const accessible = [];
   for (const row of rows) {
     if (row.message.deletedAt || hiddenIds.has(row.messageId)) continue;
     const clearedAt = clearedByConv.get(row.message.conversationId);
     if (clearedAt && row.message.createdAt <= clearedAt) continue;
-    try {
-      await assertConversationAccess(userId, row.message.conversationId);
+    if (accessibleConvSet.has(row.message.conversationId)) {
       accessible.push(serializeBookmark(row, userId));
-    } catch {
-      // Skip conversations the user left or was removed from
     }
   }
 

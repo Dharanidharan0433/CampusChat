@@ -80,57 +80,64 @@ export async function dispatchNotifications(params: {
   });
 
   const io = getSocketServer();
-  let createdCount = 0;
-  const expoPushMessages: Array<{ to: string; title: string; body: string; data?: Record<string, unknown> }> = [];
+  const allowedUsers = recipients.filter((user) =>
+    isAllowedByPreferences(params.type, user.examModeEnabled, user.notificationPreferences),
+  );
+  if (allowedUsers.length === 0) return 0;
 
-  for (const user of recipients) {
-    if (!isAllowedByPreferences(params.type, user.examModeEnabled, user.notificationPreferences)) {
-      continue;
-    }
+  let skippedSet = new Set<string>();
+  if (params.dedupKey) {
+    const recentDupes = await prisma.notification.findMany({
+      where: {
+        userId: { in: allowedUsers.map((u) => u.id) },
+        type: params.type,
+        createdAt: { gte: new Date(Date.now() - 60_000) },
+        metadata: { path: ['dedupKey'], equals: params.dedupKey },
+      },
+      select: { userId: true },
+    });
+    skippedSet = new Set(recentDupes.map((d) => d.userId));
+  }
 
-    if (params.dedupKey) {
-      const existing = await prisma.notification.findFirst({
-        where: {
-          userId: user.id,
-          type: params.type,
-          createdAt: { gte: new Date(Date.now() - 60_000) },
-          metadata: { path: ['dedupKey'], equals: params.dedupKey },
-        },
-        select: { id: true },
-      });
-      if (existing) continue;
-    }
+  const targetUsers = allowedUsers.filter((u) => !skippedSet.has(u.id));
+  if (targetUsers.length === 0) return 0;
 
-    const hidePreview = Boolean(params.isPrivatePreviewSensitive && user.hideNotificationPreviews);
-    const displayBody = hidePreview ? 'Open CampusChat to view this message.' : params.body;
+  const baseMetadata = {
+    ...(params.metadata ?? {}),
+    ...(params.dedupKey ? { dedupKey: params.dedupKey } : {}),
+  } as Prisma.InputJsonValue;
 
-    const notif = await prisma.notification.create({
-      data: {
+  const createdRows = await prisma.notification.createManyAndReturn({
+    data: targetUsers.map((user) => {
+      const hidePreview = Boolean(params.isPrivatePreviewSensitive && user.hideNotificationPreviews);
+      return {
         userId: user.id,
         type: params.type,
-        title: params.title,
-        body: displayBody,
+        title: hidePreview ? 'New CampusChat message' : params.title,
+        body: hidePreview ? 'Open CampusChat to view this message.' : params.body,
         linkUrl: params.linkUrl ?? null,
-        metadata: {
-          ...(params.metadata ?? {}),
-          ...(params.dedupKey ? { dedupKey: params.dedupKey } : {}),
-        } as Prisma.InputJsonValue,
-      },
-    });
-    createdCount += 1;
+        metadata: baseMetadata,
+      };
+    }),
+  });
 
+  const expoPushMessages: Array<{ to: string; title: string; body: string; data?: Record<string, unknown> }> = [];
+  const userById = new Map(targetUsers.map((u) => [u.id, u]));
+
+  for (const notif of createdRows) {
     if (io) {
-      io.to(`user:${user.id}`).emit('notification:new', {
+      io.to(`user:${notif.userId}`).emit('notification:new', {
         notification: serializeNotification(notif),
       });
     }
-
-    for (const dt of user.devicePushTokens) {
+    const u = userById.get(notif.userId);
+    if (!u) continue;
+    for (const dt of u.devicePushTokens) {
       if (dt.token.startsWith('ExponentPushToken[')) {
         expoPushMessages.push({
           to: dt.token,
-          title: params.title,
-          body: displayBody,
+          title: notif.title,
+          body: notif.body,
           data: { notificationId: notif.id, linkUrl: params.linkUrl ?? undefined },
         });
       }
@@ -145,15 +152,30 @@ export async function dispatchNotifications(params: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(batch),
+        signal: AbortSignal.timeout(8000),
       })
-        .then((resp) => {
+        .then(async (resp) => {
           if (!resp.ok) {
             console.warn(`Expo Push API returned HTTP ${resp.status} for batch size ${batch.length}`);
+            return;
+          }
+          const json = (await resp.json().catch(() => null)) as
+            | { data?: Array<{ status?: string; details?: { error?: string } }> }
+            | null;
+          if (json?.data?.length) {
+            const invalidTokens = batch
+              .filter((_, idx) => json.data?.[idx]?.details?.error === 'DeviceNotRegistered')
+              .map((m) => m.to);
+            if (invalidTokens.length > 0) {
+              await prisma.devicePushToken
+                .deleteMany({ where: { token: { in: invalidTokens } } })
+                .catch(() => undefined);
+            }
           }
         })
         .catch(() => undefined);
     }
   }
 
-  return createdCount;
+  return createdRows.length;
 }

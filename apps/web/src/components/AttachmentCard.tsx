@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Download, ExternalLink, FileText, RotateCcw, Trash2, X } from 'lucide-react';
+import { resolveFileUrl } from '../lib/api';
 import {
   cancelAttachmentDownload,
   downloadAndStoreFile,
@@ -14,6 +15,8 @@ export interface AttachmentLike {
   originalName: string;
   mimeType: string;
   sizeBytes: number;
+  durationMs?: number | null;
+  isVoiceNote?: boolean;
 }
 
 export function formatAttachmentBytes(bytes: number): string {
@@ -37,6 +40,48 @@ export function AttachmentCard({
 }) {
   const state = useAttachmentDownloadState(attachment.id);
   const isMine = variant === 'bubble-mine';
+  const isAudio = attachment.mimeType.startsWith('audio/') || Boolean(attachment.isVoiceNote);
+  const isVideo = attachment.mimeType.startsWith('video/');
+
+  if (isAudio) {
+    const resolved = resolveFileUrl(attachment.url);
+    return (
+      <div
+        className={`p-2.5 rounded-xl border text-xs space-y-1.5 min-w-[230px] ${
+          isMine ? 'bg-white/15 border-white/25 text-white' : 'surface-subtle border-[var(--border-color)]'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold truncate">
+            {attachment.isVoiceNote ? 'Voice message' : attachment.originalName}
+          </span>
+          <span className={isMine ? 'text-blue-100' : 'text-[var(--text-muted)]'}>
+            {formatAttachmentBytes(attachment.sizeBytes)}
+          </span>
+        </div>
+        <audio controls preload="metadata" src={resolved} className="w-full h-9" />
+      </div>
+    );
+  }
+
+  if (isVideo) {
+    const resolved = resolveFileUrl(attachment.url);
+    return (
+      <div
+        className={`p-2 rounded-xl border text-xs space-y-1.5 max-w-xs ${
+          isMine ? 'bg-white/15 border-white/25 text-white' : 'surface-subtle border-[var(--border-color)]'
+        }`}
+      >
+        <video controls preload="metadata" src={resolved} className="w-full max-h-60 rounded-lg bg-black" />
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="truncate font-medium">{attachment.originalName}</span>
+          <span className={isMine ? 'text-blue-100' : 'text-[var(--text-muted)]'}>
+            {formatAttachmentBytes(attachment.sizeBytes)}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   const startDownload = () => {
     void downloadAndStoreFile({

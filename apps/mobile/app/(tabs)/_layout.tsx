@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, Tabs } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMobileStore } from '../../src/stores/useMobileStore';
 
 export default function TabsLayout() {
   const { user, colors } = useMobileStore();
+  const insets = useSafeAreaInsets();
   if (!user) {
     return <Redirect href="/(auth)/login" />;
   }
@@ -11,16 +13,19 @@ export default function TabsLayout() {
     return <Redirect href={{ pathname: '/(auth)/verify-email', params: { email: user.email } }} />;
   }
 
+  const bottomPad = Math.max(insets.bottom, 6);
+
   return (
     <Tabs
       screenOptions={{
         headerStyle: { backgroundColor: colors.surface },
         headerTintColor: colors.text,
+        headerShadowVisible: false,
         tabBarStyle: {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
-          height: 60,
-          paddingBottom: 6,
+          height: 54 + bottomPad,
+          paddingBottom: bottomPad,
           paddingTop: 4,
         },
         tabBarActiveTintColor: colors.primary,
@@ -33,6 +38,7 @@ export default function TabsLayout() {
         name="chats"
         options={{
           title: 'Chats',
+          headerShown: false,
           tabBarIcon: ({ color, size }) => <Ionicons name="chatbubbles-outline" size={size} color={String(color)} />,
         }}
       />
@@ -53,8 +59,8 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="profile"
         options={{
-          title: 'Profile',
-          tabBarIcon: ({ color, size }) => <Ionicons name="person-circle-outline" size={size} color={String(color)} />,
+          title: 'Settings',
+          tabBarIcon: ({ color, size }) => <Ionicons name="settings-outline" size={size} color={String(color)} />,
         }}
       />
     </Tabs>

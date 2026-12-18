@@ -443,6 +443,8 @@ model Conversation {
   communityId        String?          @db.Uuid
   isPrivate          Boolean          @default(false)
   isAnnouncementOnly Boolean          @default(false)
+  postingPolicy      String           @default("ALL_MEMBERS")
+  membersCanInvite   Boolean          @default(false)
   createdById        String           @db.Uuid
   ownerId            String?          @db.Uuid
   lastMessageAt      DateTime?
@@ -484,6 +486,7 @@ model ConversationParticipant {
 
   @@unique([conversationId, userId])
   @@index([userId])
+  @@index([userId, deletedAt, archivedAt])
 }
 
 model Message {
@@ -521,6 +524,7 @@ model Message {
 
   @@unique([conversationId, senderId, clientMessageId])
   @@index([conversationId, createdAt(sort: Desc)])
+  @@index([conversationId, deletedAt, createdAt(sort: Desc)])
   @@index([conversationId, pinnedAt])
   @@index([senderId])
 }
@@ -577,6 +581,8 @@ model Attachment {
   mimeType     String
   sizeBytes    Int
   sha256Hash   String?
+  durationMs   Int?
+  isVoiceNote  Boolean  @default(false)
   createdAt    DateTime @default(now())
 
   message              Message?              @relation(fields: [messageId], references: [id], onDelete: Cascade)
@@ -1325,6 +1331,9 @@ model Contact {
   @@unique([ownerId, phoneNumber])
   @@unique([ownerId, email])
   @@index([ownerId, displayName])
+  @@index([contactUserId])
+  @@index([phoneNumber])
+  @@index([email])
 }
 
 model GroupInvite {

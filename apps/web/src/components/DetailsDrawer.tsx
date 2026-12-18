@@ -66,6 +66,9 @@ export function DetailsDrawer({
   const queryClient = useQueryClient();
   const { user, isDetailsOpen, setDetailsOpen, onlineUsers } = useAppStore();
   const [tab, setTab] = useState<'info' | 'pins' | 'shared'>('info');
+  const [sharedFilter, setSharedFilter] = useState<'media' | 'audio' | 'files' | 'links'>('media');
+  const [pendingPolicy, setPendingPolicy] = useState<{ id: string; val: 'ALL_MEMBERS' | 'ADMINS_ONLY' } | null>(null);
+  const [pendingInviteSetting, setPendingInviteSetting] = useState<{ id: string; val: boolean } | null>(null);
   const [addSearch, setAddSearch] = useState('');
   const [addingUserId, setAddingUserId] = useState<string | null>(null);
   const [memberActionError, setMemberActionError] = useState<string | null>(null);
@@ -121,6 +124,7 @@ export function DetailsDrawer({
     queryFn: () =>
       apiFetch<{
         media: Array<{ attachment: MessageDTO['attachments'][number]; senderDisplayName: string; createdAt: string }>;
+        audio: Array<{ attachment: MessageDTO['attachments'][number]; senderDisplayName: string; createdAt: string }>;
         files: Array<{ attachment: MessageDTO['attachments'][number]; senderDisplayName: string; createdAt: string }>;
         links: Array<{ url: string; messageId: string; senderDisplayName: string; createdAt: string }>;
       }>(`/api/v1/conversations/${conversation!.id}/shared-media`),
@@ -353,49 +357,83 @@ export function DetailsDrawer({
             )}
           </div>
         ) : tab === 'shared' ? (
-          <div className="space-y-4">
-            <section className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Photos ({sharedQuery.data?.media.length ?? 0})
-              </h3>
-              {!sharedQuery.data?.media.length ? (
-                <p className="text-xs text-[var(--text-muted)]">No shared images yet.</p>
-              ) : (
-                <div className="grid grid-cols-3 gap-1.5">
-                  {sharedQuery.data.media.map((m) => (
-                    <a key={m.attachment.id} href={resolveFileUrl(m.attachment.url)} target="_blank" rel="noreferrer">
-                      <img src={resolveFileUrl(m.attachment.url)} alt={m.attachment.originalName} className="w-full h-20 object-cover rounded-lg border border-[var(--border-color)]" />
-                    </a>
-                  ))}
-                </div>
-              )}
-            </section>
+          <div className="space-y-3">
+            <div className="grid grid-cols-4 gap-1 text-[11px] font-semibold">
+              {(
+                [
+                  ['media', `Media (${sharedQuery.data?.media.length ?? 0})`],
+                  ['audio', `Audio (${sharedQuery.data?.audio?.length ?? 0})`],
+                  ['files', `Docs (${sharedQuery.data?.files.length ?? 0})`],
+                  ['links', `Links (${sharedQuery.data?.links.length ?? 0})`],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setSharedFilter(k)}
+                  className={`py-1.5 px-1 rounded-lg text-center transition ${
+                    sharedFilter === k
+                      ? 'bg-[#2563EB] text-white'
+                      : 'surface-subtle text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
 
-            <section className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Documents & Files ({sharedQuery.data?.files.length ?? 0})
-              </h3>
-              {!sharedQuery.data?.files.length ? (
-                <p className="text-xs text-[var(--text-muted)]">No shared files yet.</p>
+            {sharedFilter === 'media' && (
+              !sharedQuery.data?.media.length ? (
+                <p className="text-xs text-[var(--text-muted)]">No shared photos or videos yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {sharedQuery.data.media.map((m) =>
+                    m.attachment.mimeType.startsWith('image/') ? (
+                      <a key={m.attachment.id} href={resolveFileUrl(m.attachment.url)} target="_blank" rel="noreferrer" className="block">
+                        <img
+                          src={resolveFileUrl(m.attachment.url)}
+                          alt={m.attachment.originalName}
+                          className="w-full max-h-40 object-cover rounded-lg border border-[var(--border-color)]"
+                        />
+                      </a>
+                    ) : (
+                      <AttachmentCard key={m.attachment.id} attachment={m.attachment} subtitle={m.senderDisplayName} />
+                    ),
+                  )}
+                </div>
+              )
+            )}
+
+            {sharedFilter === 'audio' && (
+              !(sharedQuery.data?.audio?.length ?? 0) ? (
+                <p className="text-xs text-[var(--text-muted)]">No voice notes or audio shared yet.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {(sharedQuery.data?.audio ?? []).map((item) => (
+                    <li key={item.attachment.id}>
+                      <AttachmentCard attachment={item.attachment} subtitle={item.senderDisplayName} />
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+
+            {sharedFilter === 'files' && (
+              !sharedQuery.data?.files.length ? (
+                <p className="text-xs text-[var(--text-muted)]">No shared documents yet.</p>
               ) : (
                 <ul className="space-y-2">
                   {sharedQuery.data.files.map((item) => (
                     <li key={item.attachment.id}>
-                      <AttachmentCard
-                        attachment={item.attachment}
-                        subtitle={item.senderDisplayName}
-                      />
+                      <AttachmentCard attachment={item.attachment} subtitle={item.senderDisplayName} />
                     </li>
                   ))}
                 </ul>
-              )}
-            </section>
+              )
+            )}
 
-            <section className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Shared Links ({sharedQuery.data?.links.length ?? 0})
-              </h3>
-              {!sharedQuery.data?.links.length ? (
+            {sharedFilter === 'links' && (
+              !sharedQuery.data?.links.length ? (
                 <p className="text-xs text-[var(--text-muted)]">No links shared in this chat yet.</p>
               ) : (
                 <ul className="space-y-1.5">
@@ -409,8 +447,8 @@ export function DetailsDrawer({
                     </li>
                   ))}
                 </ul>
-              )}
-            </section>
+              )
+            )}
           </div>
         ) : (
           <>
@@ -445,7 +483,11 @@ export function DetailsDrawer({
                 <div className="pt-2 flex flex-col gap-2">
                   <button
                     type="button"
-                    onClick={() => onBlockUser(otherUser.id)}
+                    onClick={() => {
+                      if (typeof window === 'undefined' || window.confirm(`Block ${otherUser.displayName}? They will no longer be able to send you direct messages.`)) {
+                        onBlockUser(otherUser.id);
+                      }
+                    }}
                     className="flex items-center justify-center gap-2 w-full min-h-[42px] py-2 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30"
                   >
                     <Ban className="w-3.5 h-3.5" /> Block User
@@ -653,6 +695,68 @@ export function DetailsDrawer({
                 </ul>
 
                 {isGroupAdmin && (
+                  <div className="surface-subtle rounded-xl p-3 space-y-2.5 text-xs">
+                    <div className="font-semibold">Group Permissions</div>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span>Restrict messaging to admins</span>
+                      <input
+                        type="checkbox"
+                        checked={
+                          pendingPolicy?.id === conversation.id
+                            ? pendingPolicy.val === 'ADMINS_ONLY'
+                            : conversation.postingPolicy === 'ADMINS_ONLY'
+                        }
+                        onChange={async (e) => {
+                          const nextPolicy = e.target.checked ? 'ADMINS_ONLY' : 'ALL_MEMBERS';
+                          setPendingPolicy({ id: conversation.id, val: nextPolicy });
+                          setMemberActionError(null);
+                          try {
+                            await apiFetch(`/api/v1/conversations/${conversation.id}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ postingPolicy: nextPolicy }),
+                            });
+                            await queryClient.invalidateQueries({ queryKey: ['conversations'] });
+                            setActionSuccess('Group posting permission updated.');
+                          } catch (err) {
+                            setMemberActionError(err instanceof ApiError ? err.message : 'Unable to update permission');
+                          } finally {
+                            setPendingPolicy(null);
+                          }
+                        }}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span>Members can share invite links</span>
+                      <input
+                        type="checkbox"
+                        checked={
+                          pendingInviteSetting?.id === conversation.id
+                            ? pendingInviteSetting.val
+                            : Boolean(conversation.membersCanInvite)
+                        }
+                        onChange={async (e) => {
+                          const nextVal = e.target.checked;
+                          setPendingInviteSetting({ id: conversation.id, val: nextVal });
+                          setMemberActionError(null);
+                          try {
+                            await apiFetch(`/api/v1/conversations/${conversation.id}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ membersCanInvite: nextVal }),
+                            });
+                            await queryClient.invalidateQueries({ queryKey: ['conversations'] });
+                            setActionSuccess('Group invite setting updated.');
+                          } catch (err) {
+                            setMemberActionError(err instanceof ApiError ? err.message : 'Unable to update setting');
+                          } finally {
+                            setPendingInviteSetting(null);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {isGroupAdmin && (
                   <div className="surface-subtle rounded-xl p-3 space-y-2 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold">Group Invite Links</span>
@@ -762,6 +866,7 @@ export function DetailsDrawer({
                   <button
                     type="button"
                     onClick={async () => {
+                      if (typeof window !== 'undefined' && !window.confirm(`Leave ${conversation.title ?? 'this group'}?`)) return;
                       setMemberActionError(null);
                       try {
                         await apiFetch(`/api/v1/conversations/${conversation.id}/leave`, {

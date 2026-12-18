@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   KeyboardAvoidingView,
   Linking,
@@ -1081,7 +1082,7 @@ export default function SubjectWorkspaceScreen() {
                 {(membersQuery.data?.members ?? [])
                   .filter((m) => m.status === 'PENDING')
                   .map((m) => (
-                    <View key={m.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
+                    <View key={m.userId} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
                       <Text style={{ color: colors.text, fontSize: 15, flex: 1 }}>
                         {m.user.displayName} (@{m.user.username})
                       </Text>
@@ -1123,7 +1124,7 @@ export default function SubjectWorkspaceScreen() {
               {(membersQuery.data?.members ?? [])
                 .filter((m) => m.status === 'ACTIVE')
                 .map((m) => (
-                  <View key={m.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
+                  <View key={m.userId} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
                     <Text style={{ color: colors.text, fontSize: 14, flex: 1 }}>
                       {m.user.displayName} ({m.role})
                     </Text>
@@ -1148,11 +1149,21 @@ export default function SubjectWorkspaceScreen() {
 
             {subject?.myRole === 'OWNER' ? (
               <Pressable
-                onPress={async () => {
-                  await mobileFetch(`/api/v1/communities/${id}`, { method: 'DELETE' });
-                  setShowManage(false);
-                  await queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
-                  router.replace('/(tabs)/subjects');
+                onPress={() => {
+                  Alert.alert('Delete Subject', `Permanently delete "${subject?.name ?? 'this subject'}" for all members?`, [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete Subject',
+                      style: 'destructive',
+                      onPress: () => {
+                        void mobileFetch(`/api/v1/communities/${id}`, { method: 'DELETE' }).then(async () => {
+                          setShowManage(false);
+                          await queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
+                          router.replace('/(tabs)/subjects');
+                        });
+                      },
+                    },
+                  ]);
                 }}
                 style={[styles.primaryBtn, { backgroundColor: colors.danger }]}
               >
@@ -1160,11 +1171,24 @@ export default function SubjectWorkspaceScreen() {
               </Pressable>
             ) : (
               <Pressable
-                onPress={async () => {
-                  await mobileFetch(`/api/v1/communities/${id}/leave`, { method: 'POST', body: JSON.stringify({}) });
-                  setShowManage(false);
-                  await queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
-                  router.replace('/(tabs)/subjects');
+                onPress={() => {
+                  Alert.alert('Leave Subject', `Leave "${subject?.name ?? 'this subject'}"?`, [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Leave',
+                      style: 'destructive',
+                      onPress: () => {
+                        void mobileFetch(`/api/v1/communities/${id}/leave`, {
+                          method: 'POST',
+                          body: JSON.stringify({}),
+                        }).then(async () => {
+                          setShowManage(false);
+                          await queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
+                          router.replace('/(tabs)/subjects');
+                        });
+                      },
+                    },
+                  ]);
                 }}
                 style={[styles.primaryBtn, { backgroundColor: colors.danger }]}
               >

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCheck,
   CheckSquare,
+  ChevronDown,
   Clock,
   Copy,
   FileText,
@@ -14,6 +15,7 @@ import {
   Info,
   Lightbulb,
   MessageSquare,
+  Mic,
   MoreVertical,
   Paperclip,
   Pencil,
@@ -28,7 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AttachmentDTO, CommunityDTO, ConversationDTO, MessageDTO } from '@mca/shared';
-import { resolveFileUrl, uploadFileAttachment } from '../lib/api';
+import { apiFetch, resolveFileUrl, uploadFileAttachment } from '../lib/api';
 import { AttachmentCard } from './AttachmentCard';
 import { useAppStore, type LocalPendingMessage } from '../stores/useAppStore';
 import { Avatar } from './ui';
@@ -51,6 +53,7 @@ export function MessageArea({
   community,
   messages,
   pendingMessages,
+  initialUnreadCount,
   hasMore,
   searchQuery,
   searchResults,
@@ -79,6 +82,7 @@ export function MessageArea({
   community: CommunityDTO | null;
   messages: MessageDTO[];
   pendingMessages: LocalPendingMessage[];
+  initialUnreadCount?: number;
   hasMore: boolean;
   searchQuery: string;
   searchResults: MessageDTO[];
@@ -132,6 +136,22 @@ export function MessageArea({
 
   const [showSearch, setShowSearch] = useState(false);
   const [composerEmojiOpen, setComposerEmojiOpen] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState(0);
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordIntervalRef = useRef<number | null>(null);
+  const recordStartRef = useRef<number>(0);
+  const recordCancelRef = useRef(false);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+  const loadingOlderRef = useRef(false);
+  const prevConvIdRef = useRef<string | null>(null);
+  const draftSyncTimerRef = useRef<number | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     convId: string;
     msg: MessageDTO;
@@ -146,8 +166,33 @@ export function MessageArea({
   const longPressTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (prevConvIdRef.current !== (conversation?.id ?? null)) {
+      prevConvIdRef.current = conversation?.id ?? null;
+      nearBottomRef.current = true;
+      setIsScrolledUp(false);
+      bottomRef.current?.scrollIntoView?.({ behavior: 'auto' });
+      return;
+    }
+    if (loadingOlderRef.current) {
+      loadingOlderRef.current = false;
+      return;
+    }
+    if (nearBottomRef.current) {
+      bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    }
   }, [conversation?.id, messages.length, pendingMessages.length]);
+
+  useEffect(() => {
+    return () => {
+      if (recordIntervalRef.current) window.clearInterval(recordIntervalRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        recordCancelRef.current = true;
+        mediaRecorderRef.current.stop();
+      }
+    };
+  }, []);
 
   const activeContextMenu =
     contextMenu && conversation && contextMenu.convId === conversation.id ? contextMenu : null;
@@ -219,17 +264,18 @@ export function MessageArea({
             : `#${conversation.title}`
           : conversation.title ?? 'Group Chat';
 
-  const canPost =
-    !conversation.isAnnouncementOnly ||
-    (community?.myRole && ['OWNER', 'ADMIN', 'MODERATOR'].includes(community.myRole));
-
   const isGroupAdmin =
     conversation.type === 'GROUP' &&
-    conversation.participants.some((p) => p.userId === user?.id && p.role === 'ADMIN');
+    ((conversation.ownerId && conversation.ownerId === user?.id) ||
+      conversation.participants.some((p) => p.userId === user?.id && p.role === 'ADMIN'));
 
   const canManage = Boolean(
     isGroupAdmin || (community?.myRole && ['OWNER', 'ADMIN', 'MODERATOR'].includes(community.myRole)),
   );
+  const canPost =
+    conversation.type === 'GROUP'
+      ? (!(conversation.postingPolicy === 'ADMINS_ONLY' || conversation.isAnnouncementOnly) || isGroupAdmin)
+      : !conversation.isAnnouncementOnly || canManage;
   const canPin = conversation.type !== 'CHANNEL' || canManage;
 
   const typingUsers = (typingByConv[conversation.id] ?? []).filter((t) => t.userId !== user?.id);
@@ -263,12 +309,98 @@ export function MessageArea({
     setDraft(val);
     if (conversation) {
       saveDraft(conversation.id, val);
+      if (draftSyncTimerRef.current) window.clearTimeout(draftSyncTimerRef.current);
+      const cid = conversation.id;
+      draftSyncTimerRef.current = window.setTimeout(() => {
+        void apiFetch(`/api/v1/conversations/${cid}/draft`, {
+          method: 'PUT',
+          body: JSON.stringify({ draftBody: val.trim() || null }),
+        }).catch(() => undefined);
+      }, 900);
     }
     onTypingChange(true);
     if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
     typingTimerRef.current = window.setTimeout(() => {
       onTypingChange(false);
     }, 1500);
+  }
+
+  async function startVoiceRecording() {
+    if (recording || typeof navigator === 'undefined' || !navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
+      setUploadError('Voice recording is unavailable in this browser.');
+      return;
+    }
+    setUploadError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+      const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      recordCancelRef.current = false;
+      recordStartRef.current = Date.now();
+      setRecordSeconds(0);
+      setRecording(true);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recordIntervalRef.current) window.clearInterval(recordIntervalRef.current);
+        setRecording(false);
+        if (recordCancelRef.current || recordedChunksRef.current.length === 0) return;
+
+        const mime = recorder.mimeType.split(';')[0] || 'audio/webm';
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(recordedChunksRef.current, { type: mime });
+        const voiceFile = new File([blob], `voice-${Date.now()}.${ext}`, { type: mime });
+        const durationMs = Math.max(500, Date.now() - recordStartRef.current);
+        setUploadProgress(5);
+        try {
+          const uploaded = await uploadFileAttachment(voiceFile, {
+            onProgress: (p) => setUploadProgress(p),
+            durationMs,
+            isVoiceNote: true,
+          });
+          await onSendMessage({ body: '', attachmentIds: [uploaded.id] });
+        } catch (err) {
+          setUploadError(err instanceof Error ? err.message : 'Unable to send voice message');
+        } finally {
+          setUploadProgress(null);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      recordIntervalRef.current = window.setInterval(() => {
+        setRecordSeconds(Math.floor((Date.now() - recordStartRef.current) / 1000));
+      }, 250);
+    } catch {
+      setUploadError('Microphone permission denied or unavailable.');
+      setRecording(false);
+    }
+  }
+
+  function stopVoiceRecording(cancel = false) {
+    recordCancelRef.current = cancel;
+    if (recordIntervalRef.current) window.clearInterval(recordIntervalRef.current);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      setRecording(false);
+    }
+  }
+
+  function jumpToMessage(targetId: string) {
+    const el = document.getElementById(`msg-${targetId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    window.setTimeout(() => setHighlightedMsgId((cur) => (cur === targetId ? null : cur)), 1600);
   }
 
   async function triggerSend() {
@@ -279,7 +411,13 @@ export function MessageArea({
     const replyId = replyTo?.id ?? null;
 
     setDraft('');
-    if (conversation) saveDraft(conversation.id, '');
+    if (conversation) {
+      saveDraft(conversation.id, '');
+      void apiFetch(`/api/v1/conversations/${conversation.id}/draft`, {
+        method: 'PUT',
+        body: JSON.stringify({ draftBody: null }),
+      }).catch(() => undefined);
+    }
     setAttachments([]);
     setReplyTo(null);
     setComposerEmojiOpen(false);
@@ -294,13 +432,16 @@ export function MessageArea({
   }
 
   const displayedMessages = searchQuery.trim() ? searchResults : messages;
+  const effectiveUnread = initialUnreadCount ?? conversation.unreadCount;
   const firstUnreadIdx =
-    conversation.unreadCount > 0 && !searchQuery.trim()
-      ? Math.max(0, displayedMessages.length - conversation.unreadCount)
+    effectiveUnread > 0 && !searchQuery.trim()
+      ? Math.max(0, displayedMessages.length - effectiveUnread)
       : -1;
+  const pinnedMessages = displayedMessages.filter((m) => Boolean(m.pinnedAt) && !m.deletedAt);
+  const activePinned = pinnedMessages[pinnedIdx % Math.max(1, pinnedMessages.length)] ?? null;
 
   return (
-    <main className="flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
+    <main className="flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0 relative">
       {/* Conversation Header */}
       <header className="min-h-[56px] shrink-0 px-4 border-b border-[var(--border-color)] bg-[var(--bg-surface)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-3 min-w-0">
@@ -314,35 +455,41 @@ export function MessageArea({
               Chats
             </button>
           )}
-          <Avatar
-            name={title}
-            src={conversation.avatarUrl ?? otherParticipant?.avatarUrl}
-            size="sm"
-            online={conversation.type === 'DIRECT' ? isOtherOnline : undefined}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="font-bold text-sm truncate">{title}</h1>
-              {conversation.isAnnouncementOnly && (
-                <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-xs font-semibold">
-                  Announcements
-                </span>
-              )}
+          <button
+            type="button"
+            onClick={() => setDetailsOpen(true)}
+            className="flex items-center gap-3 min-w-0 text-left hover:opacity-85 transition"
+          >
+            <Avatar
+              name={title}
+              src={conversation.avatarUrl ?? otherParticipant?.avatarUrl}
+              size="sm"
+              online={conversation.type === 'DIRECT' ? isOtherOnline : undefined}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-bold text-sm truncate">{title}</h1>
+                {(conversation.isAnnouncementOnly || conversation.postingPolicy === 'ADMINS_ONLY') && (
+                  <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-xs font-semibold">
+                    {conversation.type === 'GROUP' ? 'Admins only' : 'Announcements'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[var(--text-muted)] truncate">
+                {conversation.type === 'SELF'
+                  ? 'Private personal notes, bookmarks & files'
+                  : conversation.type === 'DIRECT'
+                    ? isOtherOnline
+                      ? 'Online now'
+                      : otherParticipant?.lastSeenAt
+                        ? `Last seen ${new Date(otherParticipant.lastSeenAt).toLocaleString()}`
+                        : 'Offline'
+                    : conversation.communityName
+                      ? `${conversation.communityName} · ${conversation.description || 'Channel'}`
+                      : `${conversation.participants.length} members · Click for group info`}
+              </p>
             </div>
-            <p className="text-xs text-[var(--text-muted)] truncate">
-              {conversation.type === 'SELF'
-                ? 'Private personal notes, bookmarks & files'
-                : conversation.type === 'DIRECT'
-                  ? isOtherOnline
-                    ? 'Online now'
-                    : otherParticipant?.lastSeenAt
-                      ? `Last seen ${new Date(otherParticipant.lastSeenAt).toLocaleString()}`
-                      : 'Offline'
-                  : conversation.communityName
-                    ? `${conversation.communityName} · ${conversation.description || 'Channel'}`
-                    : `${conversation.participants.length} members`}
-            </p>
-          </div>
+          </button>
         </div>
 
         <div className="flex items-center gap-1">
@@ -429,13 +576,54 @@ export function MessageArea({
         </div>
       )}
 
+      {activePinned && !searchQuery && (
+        <div className="px-4 py-2 border-b border-[var(--border-color)] bg-blue-50/70 dark:bg-blue-950/30 flex items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              jumpToMessage(activePinned.id);
+              setPinnedIdx((i) => i + 1);
+            }}
+            className="flex items-center gap-2 min-w-0 text-left flex-1"
+          >
+            <Pin className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+            <span className="font-semibold text-[#2563EB] shrink-0">
+              Pinned{pinnedMessages.length > 1 ? ` (${(pinnedIdx % pinnedMessages.length) + 1}/${pinnedMessages.length})` : ''}:
+            </span>
+            <span className="truncate text-[var(--text-main)]">
+              {activePinned.body || 'Pinned attachment'}
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Message Stream */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-2">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          nearBottomRef.current = distFromBottom < 140;
+          setIsScrolledUp(distFromBottom > 260);
+        }}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-2 relative"
+      >
         {hasMore && !searchQuery && (
           <div className="flex justify-center pb-2">
             <button
               type="button"
-              onClick={onLoadOlder}
+              onClick={() => {
+                const el = scrollContainerRef.current;
+                const prevHeight = el?.scrollHeight ?? 0;
+                loadingOlderRef.current = true;
+                void Promise.resolve(onLoadOlder()).then(() => {
+                  requestAnimationFrame(() => {
+                    if (el) {
+                      el.scrollTop += el.scrollHeight - prevHeight;
+                    }
+                  });
+                });
+              }}
               className="min-h-[36px] text-xs font-semibold px-4 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]"
             >
               Load older messages
@@ -491,9 +679,16 @@ export function MessageArea({
                 )}
 
                 <div
+                  id={`msg-${msg.id}`}
                   className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'} ${
                     groupedWithPrev ? 'mt-0.5' : 'mt-2.5'
-                  } ${isSelected ? 'bg-blue-500/10 rounded-xl p-1' : ''}`}
+                  } ${
+                    highlightedMsgId === msg.id
+                      ? 'ring-2 ring-[#2563EB]/60 bg-blue-500/10 rounded-xl p-1 transition'
+                      : isSelected
+                        ? 'bg-blue-500/10 rounded-xl p-1'
+                        : ''
+                  }`}
                 >
                   {!groupedWithPrev &&
                     ((conversation.type !== 'DIRECT' && conversation.type !== 'SELF' && !isMine) ||
@@ -585,8 +780,10 @@ export function MessageArea({
                     )}
 
                     {msg.replyTo && (
-                      <div
-                        className={`mb-1.5 px-2.5 py-1 rounded-lg text-xs border-l-2 ${
+                      <button
+                        type="button"
+                        onClick={() => jumpToMessage(msg.replyTo!.id)}
+                        className={`w-full text-left mb-1.5 px-2.5 py-1 rounded-lg text-xs border-l-2 hover:opacity-90 ${
                           isMine
                             ? 'bg-white/15 border-white/70 text-blue-50'
                             : 'surface-subtle border-[#2563EB] text-[var(--text-muted)]'
@@ -594,7 +791,7 @@ export function MessageArea({
                       >
                         <div className="font-semibold">{msg.replyTo.senderDisplayName}</div>
                         <div className="truncate">{msg.replyTo.body}</div>
-                      </div>
+                      </button>
                     )}
 
                     {isDeleted ? (
@@ -669,13 +866,17 @@ export function MessageArea({
                               if (isImg) {
                                 return (
                                   <div key={att.id} className="space-y-1">
-                                    <a href={url} target="_blank" rel="noreferrer" className="block">
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxImg({ url, name: att.originalName })}
+                                      className="block text-left focus:outline-none"
+                                    >
                                       <img
                                         src={url}
                                         alt={att.originalName}
-                                        className="max-h-56 rounded-xl object-cover border border-white/20"
+                                        className="max-h-56 rounded-xl object-cover border border-white/20 hover:opacity-95 transition"
                                       />
-                                    </a>
+                                    </button>
                                   </div>
                                 );
                               }
@@ -795,6 +996,62 @@ export function MessageArea({
         ))}
         <div ref={bottomRef} />
       </div>
+
+      {isScrolledUp && (
+        <button
+          type="button"
+          onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
+          aria-label="Scroll to latest message"
+          className="absolute right-6 bottom-24 z-20 w-10 h-10 rounded-full surface-panel border border-[var(--border-color)] shadow-lg flex items-center justify-center hover:bg-[var(--bg-subtle)]"
+        >
+          <ChevronDown className="w-5 h-5" />
+        </button>
+      )}
+
+      {/* Full-Screen Image Lightbox */}
+      {lightboxImg && (
+        <div
+          onClick={() => setLightboxImg(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setLightboxImg(null);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImg.name}
+          className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl flex items-center justify-between text-white pb-3"
+          >
+            <span className="text-sm font-semibold truncate">{lightboxImg.name}</span>
+            <div className="flex items-center gap-3">
+              <a
+                href={lightboxImg.url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25"
+              >
+                Open original
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxImg(null)}
+                aria-label="Close image viewer"
+                className="p-2 rounded-lg hover:bg-white/15"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+          <img
+            onClick={(e) => e.stopPropagation()}
+            src={lightboxImg.url}
+            alt={lightboxImg.name}
+            className="max-h-[82vh] max-w-full rounded-xl object-contain"
+          />
+        </div>
+      )}
 
       {/* Floating Message Context Menu (Right-click / 3-dot / Long-press) */}
       {activeContextMenu && (() => {
@@ -1175,7 +1432,32 @@ export function MessageArea({
 
         {!canPost ? (
           <div className="text-xs text-center text-[var(--text-muted)] py-2">
-            Only faculty and workspace moderators can post in this announcement channel.
+            {conversation.type === 'GROUP'
+              ? 'Only group administrators can send messages in this group.'
+              : 'Only faculty and workspace moderators can post in this announcement channel.'}
+          </div>
+        ) : recording ? (
+          <div className="flex items-center justify-between gap-3 px-2 py-1.5 rounded-xl surface-subtle">
+            <button
+              type="button"
+              onClick={() => stopVoiceRecording(true)}
+              className="text-xs font-semibold text-rose-600 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/10"
+            >
+              Cancel
+            </button>
+            <div className="flex items-center gap-2 text-sm font-bold tabular-nums">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+              <span>
+                {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, '0')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => stopVoiceRecording(false)}
+              className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" /> Send Voice
+            </button>
           </div>
         ) : (
           <form onSubmit={handleSend} className="flex items-end gap-1.5 sm:gap-2">
@@ -1185,7 +1467,7 @@ export function MessageArea({
               multiple
               className="hidden"
               onChange={handleFileSelect}
-              accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.zip"
+              accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.zip"
             />
             <button
               type="button"
@@ -1200,7 +1482,7 @@ export function MessageArea({
               type="button"
               onClick={() => setComposerEmojiOpen((v) => !v)}
               aria-label="Open emoji picker"
-              className="hidden sm:inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-lg border border-[var(--border-color)] hover:bg-[var(--bg-subtle)]"
+              className="inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-lg border border-[var(--border-color)] hover:bg-[var(--bg-subtle)]"
             >
               <Smile className="w-4 h-4" />
             </button>
@@ -1229,14 +1511,27 @@ export function MessageArea({
               aria-label="Message input"
               className="flex-1 min-w-0 min-h-[44px] max-h-32 resize-none rounded-lg border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3.5 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
             />
-            <button
-              type="submit"
-              disabled={uploadProgress !== null || (!draft.trim() && attachments.length === 0)}
-              aria-label="Send message"
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg bg-[#2563EB] text-white hover:bg-blue-700 disabled:opacity-50 transition"
-            >
-              <Send className="w-4 h-4" />
-            </button>
+            {draft.trim() || attachments.length > 0 ? (
+              <button
+                type="submit"
+                disabled={uploadProgress !== null}
+                aria-label="Send message"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg bg-[#2563EB] text-white hover:bg-blue-700 disabled:opacity-50 transition"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void startVoiceRecording()}
+                disabled={uploadProgress !== null}
+                aria-label="Record voice message"
+                title="Record voice message"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg bg-[#2563EB] text-white hover:bg-blue-700 disabled:opacity-50 transition"
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+            )}
           </form>
         )}
       </footer>

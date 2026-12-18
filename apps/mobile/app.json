@@ -4,7 +4,7 @@
     "slug": "campuschat",
     "owner": "dharan0433s-team",
     "scheme": "campuschat",
-    "version": "2.0.1",
+    "version": "2.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,10 +14,12 @@
     },
     "android": {
       "package": "com.campuschat.mobile",
-      "versionCode": 2,
+      "versionCode": 3,
       "permissions": [
         "android.permission.READ_CONTACTS",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#18181B",
@@ -32,7 +34,29 @@
       "expo-secure-store",
       "expo-sqlite",
       "expo-notifications",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#18181B",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow CampusChat to record voice messages in your chats."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow CampusChat to share photos and videos in chats.",
+          "cameraPermission": "Allow CampusChat to capture photos and videos to share."
+        }
+      ],
+      "expo-video"
     ],
     "extra": {
       "eas": {

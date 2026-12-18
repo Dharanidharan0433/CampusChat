@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import {
-  Image,
+  ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -13,9 +14,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Constants from 'expo-constants';
 import { Link, useFocusEffect, useRouter } from 'expo-router';
-import * as DocumentPicker from 'expo-document-picker';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import {
   SetCredentialSchema,
@@ -25,105 +27,105 @@ import {
   type PublicUserDTO,
   type SessionDeviceDTO,
 } from '@mca/shared';
+import { UserAvatar } from '../../src/components/BrandHeader';
 import { MobilePasswordFields } from '../../src/components/MobilePasswordFields';
-import { mobileFetch, MobileApiError, resolveMobileFileUrl, uploadMobileFile } from '../../src/lib/api';
-import { clearAuthTokens, getRefreshToken } from '../../src/lib/authStorage';
-import { unregisterCampusPushToken } from '../../src/lib/notifications';
+import { mobileFetch, MobileApiError, uploadMobileFile } from '../../src/lib/api';
 import {
   clearAllOfflineUserData,
   listOfflineResources,
   type OfflineResourceRecord,
 } from '../../src/lib/offlineDb';
-import { disconnectMobileSocket } from '../../src/lib/socket';
+import type { ThemeMode } from '../../src/lib/theme';
 import { useMobileStore } from '../../src/stores/useMobileStore';
 
-type MobileSettingsTab =
+type SettingsSection =
+  | null
   | 'profile'
   | 'account'
   | 'privacy'
   | 'notifications'
-  | 'chats'
   | 'storage'
   | 'devices'
   | 'appearance'
   | 'help';
 
-const SETTINGS_ITEMS: Array<{ id: MobileSettingsTab; label: string }> = [
-  { id: 'profile', label: 'Edit Profile' },
-  { id: 'account', label: 'Account' },
-  { id: 'privacy', label: 'Privacy' },
-  { id: 'notifications', label: 'Notifications' },
-  { id: 'chats', label: 'Chats' },
-  { id: 'storage', label: 'Storage & Data' },
-  { id: 'devices', label: 'Linked Devices' },
-  { id: 'appearance', label: 'Appearance' },
-  { id: 'help', label: 'Help & Support' },
+const SETTINGS_ROWS: Array<{
+  id: Exclude<SettingsSection, null>;
+  label: string;
+  subtitle: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}> = [
+  { id: 'account', label: 'Account', subtitle: 'Email, phone, password & account deletion', icon: 'key-outline' },
+  { id: 'privacy', label: 'Privacy & Safety', subtitle: 'Last seen, read receipts, groups & blocked users', icon: 'shield-checkmark-outline' },
+  { id: 'notifications', label: 'Notifications', subtitle: 'Focus / Exam Mode & preview hiding', icon: 'notifications-outline' },
+  { id: 'appearance', label: 'Appearance', subtitle: 'Light, dark or system theme', icon: 'color-palette-outline' },
+  { id: 'storage', label: 'Storage & Offline Data', subtitle: 'Cloud storage usage & downloaded files', icon: 'cloud-outline' },
+  { id: 'devices', label: 'Linked Devices', subtitle: 'Active sessions & log out other devices', icon: 'laptop-outline' },
+  { id: 'help', label: 'Help, Privacy Policy & Terms', subtitle: 'App guide, policies & CampusChat version', icon: 'help-circle-outline' },
 ];
 
-function formatDeviceLastActive(lastUsedAt: string | null | undefined, createdAt?: string | null, isCurrent?: boolean): string {
-  if (isCurrent) return 'Active Now';
-  const raw = lastUsedAt ?? createdAt;
-  if (!raw) return 'Recently active';
-  const dt = new Date(raw);
-  if (Number.isNaN(dt.getTime())) return 'Recently active';
-  return `Last active ${dt.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+function formatDeviceLastActive(lastUsedAt: string, createdAt: string, isCurrent: boolean): string {
+  if (isCurrent) return 'Active now';
+  const raw = lastUsedAt || createdAt;
+  const date = raw ? new Date(raw) : null;
+  if (!date || Number.isNaN(date.getTime()) || date.getUTCFullYear() <= 1970) {
+    return 'Active recently';
+  }
+  return `Last active ${date.toLocaleDateString()}`;
 }
 
-export default function ProfileScreen() {
+export default function SettingsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { user, setUser, colors, theme, toggleTheme } = useMobileStore();
+  const { user, setUser, colors, themeMode, setThemeMode, logout } = useMobileStore();
 
-  const [section, setSection] = useState<MobileSettingsTab>('profile');
+  const [section, setSection] = useState<SettingsSection>(null);
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [bio, setBio] = useState(user?.bio ?? '');
-
-  // Account: Email change, Phone link, Set/Change password
-  const [newEmail, setNewEmail] = useState('');
-  const [emailPassword, setEmailPassword] = useState('');
-  const [emailCode, setEmailCode] = useState('');
-  const [emailCodeSent, setEmailCodeSent] = useState(false);
-
-  const [linkPhone, setLinkPhone] = useState(user?.phoneNumber ?? '+91');
-  const [linkOtpSent, setLinkOtpSent] = useState(false);
-  const [linkOtpCode, setLinkOtpCode] = useState('');
 
   const [currPwd, setCurrPwd] = useState('');
   const [showCurrPwd, setShowCurrPwd] = useState(false);
   const [nextPwd, setNextPwd] = useState('');
   const [nextPwdConfirm, setNextPwdConfirm] = useState('');
   const [pwdFieldErrors, setPwdFieldErrors] = useState<Record<string, string[]>>({});
+  const [newEmail, setNewEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
 
-  // Local device downloads
+  const [linkPhone, setLinkPhone] = useState(user?.phoneNumber ?? '+91');
+  const [linkOtpCode, setLinkOtpCode] = useState('');
+  const [linkOtpSent, setLinkOtpSent] = useState(false);
+
   const [downloads, setDownloads] = useState<OfflineResourceRecord[]>([]);
   const [showNotifModal, setShowNotifModal] = useState(false);
-
-  // Delete modal
   const [showDelete, setShowDelete] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteOtp, setDeleteOtp] = useState('');
   const [deleteOtpSent, setDeleteOtpSent] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  useFocusEffect(
-    useCallback(() => {
-      void listOfflineResources().then(setDownloads).catch(() => undefined);
-    }, []),
-  );
+  const openSection = (nextSection: SettingsSection) => {
+    setSection(nextSection);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    if (nextSection === 'profile') {
+      setDisplayName(user?.displayName ?? '');
+      setBio(user?.bio ?? '');
+    } else if (nextSection === 'account' && user?.phoneNumber) {
+      setLinkPhone(user.phoneNumber);
+    }
+  };
 
   const storageQuery = useQuery({
     queryKey: ['mobile-storage'],
-    queryFn: () =>
-      mobileFetch<{ storageQuotaBytes: number; storageUsedBytes: number }>('/api/v1/users/me/storage'),
-  });
-
-  const sessionsQuery = useQuery({
-    queryKey: ['mobile-sessions'],
-    queryFn: () => mobileFetch<{ sessions: SessionDeviceDTO[] }>('/api/v1/auth/sessions'),
-    enabled: section === 'devices',
+    queryFn: () => mobileFetch<{ storageUsedBytes: number; storageQuotaBytes: number }>('/api/v1/users/me/storage'),
+    enabled: section === 'storage',
   });
 
   const blocksQuery = useQuery({
@@ -132,48 +134,61 @@ export default function ProfileScreen() {
     enabled: section === 'privacy',
   });
 
+  const sessionsQuery = useQuery({
+    queryKey: ['mobile-sessions'],
+    queryFn: () => mobileFetch<{ sessions: SessionDeviceDTO[] }>('/api/v1/auth/sessions'),
+    enabled: section === 'devices',
+  });
+
   const notificationsQuery = useQuery({
     queryKey: ['mobile-notifications'],
     queryFn: () => mobileFetch<{ notifications: NotificationDTO[]; unreadCount: number }>('/api/v1/notifications'),
   });
 
-  async function patchUser(patch: Record<string, unknown>, message?: string) {
-    setErrorMsg(null);
+  useFocusEffect(
+    useCallback(() => {
+      void listOfflineResources().then(setDownloads).catch(() => undefined);
+    }, []),
+  );
+
+  async function patchUser(payload: Record<string, unknown>, message?: string) {
     setStatusMsg(null);
+    setErrorMsg(null);
     try {
       const res = await mobileFetch<{ user: PublicUserDTO }>('/api/v1/users/me', {
         method: 'PATCH',
-        body: JSON.stringify(patch),
+        body: JSON.stringify(payload),
       });
       setUser(res.user);
       if (message) setStatusMsg(message);
     } catch (err) {
-      setErrorMsg(err instanceof MobileApiError ? err.message : 'Failed to update settings');
+      setErrorMsg(err instanceof MobileApiError ? err.message : 'Unable to save settings');
     }
   }
 
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-
   async function handlePickProfilePhoto() {
-    setErrorMsg(null);
     setStatusMsg(null);
-    const picked = await DocumentPicker.getDocumentAsync({
-      type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-      copyToCacheDirectory: true,
+    setErrorMsg(null);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setErrorMsg('Allow photo library permission to update your profile photo.');
+      return;
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
     });
     if (picked.canceled || !picked.assets?.[0]) return;
     const asset = picked.assets[0];
-    if (asset.size && asset.size > 5 * 1024 * 1024) {
-      setErrorMsg('Profile photo must be 5 MB or smaller.');
-      return;
-    }
     setUploadingPhoto(true);
     try {
       const uploaded = await uploadMobileFile({
         uri: asset.uri,
-        fileName: asset.name ?? 'avatar.jpg',
+        fileName: asset.fileName ?? `avatar-${Date.now()}.jpg`,
         mimeType: asset.mimeType ?? 'image/jpeg',
-        sizeBytes: asset.size ?? 1024,
+        sizeBytes: asset.fileSize ?? 50_000,
       });
       await patchUser({ avatarUrl: uploaded.url }, 'Profile photo updated.');
     } catch (err) {
@@ -184,52 +199,60 @@ export default function ProfileScreen() {
   }
 
   async function handleLinkPhone() {
-    setErrorMsg(null);
     setStatusMsg(null);
+    setErrorMsg(null);
     try {
       if (!linkOtpSent) {
         await mobileFetch('/api/v1/auth/phone/request-otp', {
           method: 'POST',
-          body: JSON.stringify({
-            phoneNumber: linkPhone.trim(),
-            purpose: user?.phoneNumber ? 'CHANGE' : 'LINK',
-          }),
+          body: JSON.stringify({ phoneNumber: linkPhone.trim(), purpose: 'LINK' }),
         });
         setLinkOtpSent(true);
-        setStatusMsg(`Verification code sent to ${linkPhone.trim()}.`);
-        return;
+        setStatusMsg('OTP code sent to your phone number.');
+      } else {
+        const res = await mobileFetch<{ user: PublicUserDTO }>('/api/v1/auth/phone/link', {
+          method: 'POST',
+          body: JSON.stringify({ phoneNumber: linkPhone.trim(), code: linkOtpCode.trim() }),
+        });
+        setUser(res.user);
+        setLinkOtpSent(false);
+        setLinkOtpCode('');
+        setStatusMsg('Phone number verified.');
       }
-
-      const res = await mobileFetch<{ user: PublicUserDTO }>('/api/v1/auth/phone/link', {
-        method: 'POST',
-        body: JSON.stringify({
-          phoneNumber: linkPhone.trim(),
-          code: linkOtpCode.trim(),
-          purpose: user?.phoneNumber ? 'CHANGE' : 'LINK',
-        }),
-      });
-      setUser(res.user);
-      setLinkOtpSent(false);
-      setLinkOtpCode('');
-      setStatusMsg('Phone number verified.');
     } catch (err) {
       setErrorMsg(err instanceof MobileApiError ? err.message : 'Phone verification failed');
     }
   }
 
-  async function handleLogout(all = false) {
-    const refreshToken = await getRefreshToken();
-    await unregisterCampusPushToken();
-    await mobileFetch(all ? '/api/v1/auth/logout-all' : '/api/v1/auth/logout', {
-      method: 'POST',
-      body: JSON.stringify({ refreshToken }),
-    }).catch(() => undefined);
-    await clearAuthTokens();
-    await clearAllOfflineUserData().catch(() => undefined);
-    disconnectMobileSocket();
-    queryClient.clear();
-    setUser(null);
-    router.replace('/(auth)/login');
+  function confirmLogout(allDevices = false) {
+    Alert.alert(
+      allDevices ? 'Log Out All Devices' : 'Log Out',
+      allDevices
+        ? 'Sign out of CampusChat on this device and every other active session?'
+        : 'Log out of CampusChat on this device?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: allDevices ? 'Log Out Everywhere' : 'Log Out',
+          style: 'destructive',
+          onPress: () => void runLogout(allDevices),
+        },
+      ],
+    );
+  }
+
+  async function runLogout(allDevices = false) {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      if (allDevices) {
+        await mobileFetch('/api/v1/auth/logout-all', { method: 'POST', body: JSON.stringify({}) }).catch(() => undefined);
+      }
+      await logout();
+      router.replace('/(auth)/login');
+    } finally {
+      setLoggingOut(false);
+    }
   }
 
   async function handleDeleteAccount() {
@@ -238,14 +261,13 @@ export default function ProfileScreen() {
       await mobileFetch('/api/v1/users/me', {
         method: 'DELETE',
         body: JSON.stringify(
-          user?.hasPassword === false ? { otpCode: deleteOtp.trim() } : { password: deletePassword },
+          user?.hasPassword === false
+            ? { otpCode: deleteOtp.trim() }
+            : { password: deletePassword },
         ),
       });
-      await clearAuthTokens();
-      await clearAllOfflineUserData().catch(() => undefined);
-      disconnectMobileSocket();
-      queryClient.clear();
-      setUser(null);
+      await clearAllOfflineUserData();
+      await logout();
       setShowDelete(false);
       router.replace('/(auth)/login');
     } catch (err) {
@@ -258,11 +280,40 @@ export default function ProfileScreen() {
   const pct = Math.min(100, Math.round((used / Math.max(1, quota)) * 100));
   const localDownloadBytes = downloads.reduce((sum, d) => sum + d.sizeBytes, 0);
   const unreadNotifs = notificationsQuery.data?.unreadCount ?? 0;
+  const appVersion = Constants.expoConfig?.version ?? '2.1.0';
+
+  const currentSectionTitle =
+    section === 'profile'
+      ? 'Edit Profile'
+      : SETTINGS_ROWS.find((r) => r.id === section)?.label ?? 'Settings';
 
   return (
     <SafeAreaView edges={['bottom']} style={[styles.container, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={{ padding: 14, gap: 14 }}>
+        {section !== null && (
+          <Pressable
+            onPress={() => {
+              setSection(null);
+              setStatusMsg(null);
+              setErrorMsg(null);
+            }}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+              paddingHorizontal: 14,
+              paddingVertical: 12,
+              backgroundColor: colors.surface,
+              borderBottomWidth: 1,
+              borderBottomColor: colors.border,
+            }}
+          >
+            <Ionicons name="arrow-back" size={20} color={colors.primary} />
+            <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>{currentSectionTitle}</Text>
+          </Pressable>
+        )}
+
+        <ScrollView contentContainerStyle={{ padding: 14, gap: 14, paddingBottom: 32 }}>
           {statusMsg && (
             <View style={{ backgroundColor: colors.primarySoft, borderRadius: 12, padding: 12 }}>
               <Text style={{ color: colors.primary, fontSize: 14, fontWeight: '600' }}>{statusMsg}</Text>
@@ -274,83 +325,123 @@ export default function ProfileScreen() {
             </View>
           )}
 
-          {/* Profile Header Card */}
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-              {user?.avatarUrl ? (
-                <Image
-                  source={{ uri: resolveMobileFileUrl(user.avatarUrl) }}
-                  style={{ width: 50, height: 50, borderRadius: 14, backgroundColor: colors.subtle }}
-                />
-              ) : null}
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 20 }}>{user?.displayName}</Text>
-                <Text style={{ color: colors.muted, fontSize: 13 }}>
-                  {user?.email ?? ''} {user?.emailVerifiedAt ? '· Verified' : '· Unverified'}
-                </Text>
-              </View>
+          {/* MAIN SETTINGS OVERVIEW */}
+          {section === null && (
+            <>
+              {/* Profile Header Card */}
               <Pressable
-                onPress={() => setShowNotifModal(true)}
-                accessibilityLabel="Notifications"
-                style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: colors.subtle, alignItems: 'center', justifyContent: 'center' }}
+                onPress={() => openSection('profile')}
+                style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
               >
-                <Ionicons name="notifications-outline" size={22} color={colors.text} />
-                {unreadNotifs > 0 && (
-                  <View style={{ position: 'absolute', top: 6, right: 6, minWidth: 16, height: 16, borderRadius: 8, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 }}>
-                    <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '700' }}>{unreadNotifs > 9 ? '9+' : unreadNotifs}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <UserAvatar name={user?.displayName || 'User'} uri={user?.avatarUrl} size={58} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 19 }} numberOfLines={1}>
+                      {user?.displayName}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 13 }} numberOfLines={1}>
+                      {user?.bio || user?.email || 'Tap to edit profile & photo'}
+                    </Text>
+                    <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600', marginTop: 2 }}>
+                      Edit Profile &amp; Photo →
+                    </Text>
                   </View>
+                  <Pressable
+                    onPress={() => setShowNotifModal(true)}
+                    accessibilityLabel="Notifications"
+                    style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: colors.subtle, alignItems: 'center', justifyContent: 'center' }}
+                  >
+                    <Ionicons name="notifications-outline" size={20} color={colors.text} />
+                    {unreadNotifs > 0 && (
+                      <View style={{ position: 'absolute', top: 5, right: 5, minWidth: 16, height: 16, borderRadius: 8, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 }}>
+                        <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '700' }}>{unreadNotifs > 9 ? '9+' : unreadNotifs}</Text>
+                      </View>
+                    )}
+                  </Pressable>
+                </View>
+
+                {user?.email && !user.emailVerifiedAt && (
+                  <Link href="/(auth)/verify-email" style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>
+                    Verify your email address →
+                  </Link>
                 )}
               </Pressable>
-            </View>
-            {user?.email && !user.emailVerifiedAt && (
-              <Link href="/(auth)/verify-email" style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>
-                Verify your email address →
-              </Link>
-            )}
-          </View>
 
-          {/* 9-Category Selector Strip */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {SETTINGS_ITEMS.map((item) => {
-              const active = section === item.id;
-              return (
+              {/* Quick Shortcuts (Contacts & Saved Messages) */}
+              <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Pressable
-                  key={item.id}
-                  onPress={() => setSection(item.id)}
-                  style={{
-                    minHeight: 42,
-                    paddingHorizontal: 14,
-                    borderRadius: 999,
-                    backgroundColor: active ? colors.primary : colors.surface,
-                    borderWidth: 1,
-                    borderColor: active ? colors.primary : colors.border,
-                    justifyContent: 'center',
-                  }}
+                  onPress={() => router.push('/contacts')}
+                  style={[styles.card, { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface, borderColor: colors.border, paddingVertical: 12 }]}
                 >
-                  <Text style={{ color: active ? '#FFF' : colors.text, fontWeight: '700', fontSize: 14 }}>
-                    {item.label}
-                  </Text>
+                  <Ionicons name="people-outline" size={18} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>Contacts</Text>
                 </Pressable>
-              );
-            })}
-          </ScrollView>
+                <Pressable
+                  onPress={async () => {
+                    const res = await mobileFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/self', {
+                      method: 'POST',
+                      body: JSON.stringify({}),
+                    });
+                    router.push({ pathname: '/chat/[id]', params: { id: res.conversation.id, title: 'Saved Messages' } });
+                  }}
+                  style={[styles.card, { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface, borderColor: colors.border, paddingVertical: 12 }]}
+                >
+                  <Ionicons name="bookmark-outline" size={18} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>Saved Messages</Text>
+                </Pressable>
+              </View>
+
+              {/* Grouped Vertical Settings Menu */}
+              <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border, padding: 0, gap: 0, overflow: 'hidden' }]}>
+                {SETTINGS_ROWS.map((item, idx) => (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => openSection(item.id)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                      paddingHorizontal: 16,
+                      paddingVertical: 14,
+                      borderTopWidth: idx === 0 ? 0 : 1,
+                      borderTopColor: colors.border,
+                    }}
+                  >
+                    <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: colors.subtle, alignItems: 'center', justifyContent: 'center' }}>
+                      <Ionicons name={item.icon} size={18} color={colors.primary} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>{item.label}</Text>
+                      <Text style={{ color: colors.muted, fontSize: 12 }}>{item.subtitle}</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+                  </Pressable>
+                ))}
+              </View>
+
+              {/* Prominent Log Out Button */}
+              <Pressable
+                onPress={() => confirmLogout(false)}
+                disabled={loggingOut}
+                style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.danger, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }]}
+              >
+                {loggingOut ? (
+                  <ActivityIndicator size="small" color={colors.danger} />
+                ) : (
+                  <Ionicons name="log-out-outline" size={20} color={colors.danger} />
+                )}
+                <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 16 }}>
+                  {loggingOut ? 'Logging out...' : 'Log Out'}
+                </Text>
+              </Pressable>
+            </>
+          )}
 
           {section === 'profile' && (
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Edit Profile</Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                {user?.avatarUrl ? (
-                  <Image
-                    source={{ uri: resolveMobileFileUrl(user.avatarUrl) }}
-                    style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: colors.subtle }}
-                  />
-                ) : (
-                  <View style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
-                    <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 18 }}>
-                      {(displayName || user?.displayName || 'CC').slice(0, 2).toUpperCase()}
-                    </Text>
-                  </View>
-                )}
+                <UserAvatar name={displayName || user?.displayName || 'CC'} uri={user?.avatarUrl} size={60} />
                 <View style={{ flexDirection: 'row', gap: 8, flex: 1, flexWrap: 'wrap' }}>
                   <Pressable
                     onPress={() => void handlePickProfilePhoto()}
@@ -367,7 +458,7 @@ export default function ProfileScreen() {
                       disabled={uploadingPhoto}
                       style={{ paddingHorizontal: 12, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: colors.danger, justifyContent: 'center' }}
                     >
-                      <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Remove Photo</Text>
+                      <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Remove</Text>
                     </Pressable>
                   )}
                 </View>
@@ -403,6 +494,14 @@ export default function ProfileScreen() {
 
           {section === 'account' && (
             <View style={{ gap: 14 }}>
+              <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Account Identity</Text>
+                <Text style={{ color: colors.muted, fontSize: 13 }}>Email: {user?.email ?? 'None'}</Text>
+                <Text style={{ color: colors.muted, fontSize: 13 }}>
+                  Phone: {user?.phoneNumber ?? 'Not set'} {user?.phoneVerifiedAt ? '· Verified' : '(Not verified)'}
+                </Text>
+              </View>
+
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Change Email</Text>
                 <TextInput
@@ -475,12 +574,12 @@ export default function ProfileScreen() {
               </View>
 
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Phone Number</Text>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Verify Phone Number</Text>
                 <TextInput
                   value={linkPhone}
                   onChangeText={setLinkPhone}
                   keyboardType="phone-pad"
-                  placeholder="+14155551234"
+                  placeholder="+919876543210"
                   placeholderTextColor={colors.muted}
                   style={[styles.input, { color: colors.text, borderColor: colors.border }]}
                 />
@@ -531,7 +630,6 @@ export default function ProfileScreen() {
                       <Pressable
                         onPress={() => setShowCurrPwd((v) => !v)}
                         style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}
-                        accessibilityLabel={showCurrPwd ? 'Hide current password' : 'Show current password'}
                       >
                         <Ionicons name={showCurrPwd ? 'eye-off-outline' : 'eye-outline'} size={20} color={colors.muted} />
                       </Pressable>
@@ -613,7 +711,7 @@ export default function ProfileScreen() {
           {section === 'privacy' && (
             <View style={{ gap: 14 }}>
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Privacy</Text>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Privacy Controls</Text>
                 <Text style={{ color: colors.muted, fontSize: 13 }}>Who can add you to group chats</Text>
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   {(['EVERYONE', 'CONTACTS', 'NOBODY'] as GroupInvitePolicy[]).map((pol) => {
@@ -694,6 +792,7 @@ export default function ProfileScreen() {
                         onPress={async () => {
                           await mobileFetch(`/api/v1/blocks/${b.user.id}`, { method: 'DELETE' });
                           await queryClient.invalidateQueries({ queryKey: ['mobile-blocks'] });
+                          setStatusMsg(`Unblocked ${b.user.displayName}.`);
                         }}
                       >
                         <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>Unblock</Text>
@@ -709,7 +808,7 @@ export default function ProfileScreen() {
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Notifications</Text>
               <View style={styles.switchRow}>
-                <Text style={{ color: colors.text, fontSize: 15, flex: 1 }}>Focus / Exam Mode</Text>
+                <Text style={{ color: colors.text, fontSize: 15, flex: 1 }}>Focus / Exam Mode (Quiet alerts)</Text>
                 <Switch
                   value={Boolean(user?.examModeEnabled)}
                   trackColor={{ false: colors.border, true: colors.primary }}
@@ -734,32 +833,11 @@ export default function ProfileScreen() {
             </View>
           )}
 
-          {section === 'chats' && (
-            <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Chats & Contacts</Text>
-              <Pressable onPress={() => router.push('/contacts')} style={[styles.rowBtn, { borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>Contacts & Sync</Text>
-              </Pressable>
-              <Pressable
-                onPress={async () => {
-                  const res = await mobileFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/self', {
-                    method: 'POST',
-                    body: JSON.stringify({}),
-                  });
-                  router.push({ pathname: '/chat/[id]', params: { id: res.conversation.id, title: 'Saved Messages' } });
-                }}
-                style={[styles.rowBtn, { borderColor: colors.border }]}
-              >
-                <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>Saved Messages</Text>
-              </Pressable>
-            </View>
-          )}
-
           {section === 'storage' && (
             <View style={{ gap: 14 }}>
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>
-                  Cloud Server Storage ({pct}%)
+                  Cloud Storage ({pct}%)
                 </Text>
                 <View style={[styles.barBg, { backgroundColor: colors.subtle }]}>
                   <View style={[styles.barFill, { backgroundColor: colors.primary, width: `${pct}%` }]} />
@@ -772,13 +850,22 @@ export default function ProfileScreen() {
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Device Downloads</Text>
                 <Text style={{ color: colors.muted, fontSize: 14 }}>
-                  {downloads.length} file(s) · {Math.max(0, Math.round(localDownloadBytes / 1024))} KB stored on this phone
+                  {downloads.length} file(s) · {Math.max(0, Math.round(localDownloadBytes / 1024))} KB stored offline on this phone
                 </Text>
                 <Pressable
-                  onPress={async () => {
-                    await clearAllOfflineUserData();
-                    setDownloads([]);
-                    setStatusMsg('All device downloads removed.');
+                  onPress={() => {
+                    Alert.alert('Remove Offline Files', 'Delete all locally downloaded files from device storage?', [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Clear Downloads',
+                        style: 'destructive',
+                        onPress: async () => {
+                          await clearAllOfflineUserData();
+                          setDownloads([]);
+                          setStatusMsg('All device downloads removed.');
+                        },
+                      },
+                    ]);
                   }}
                   style={[styles.rowBtn, { borderColor: colors.danger }]}
                 >
@@ -792,15 +879,15 @@ export default function ProfileScreen() {
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Linked Devices</Text>
-                <Pressable onPress={() => void handleLogout(true)}>
-                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Sign out all</Text>
+                <Pressable onPress={() => confirmLogout(true)}>
+                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Log out all devices</Text>
                 </Pressable>
               </View>
               {(sessionsQuery.data?.sessions ?? []).map((s) => (
                 <View key={s.id} style={{ backgroundColor: colors.subtle, borderRadius: 12, padding: 12, gap: 4 }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
-                      {s.deviceName || 'Device'} {s.isCurrent ? '(Current Device)' : ''}
+                      {s.deviceName || 'Device'} {s.isCurrent ? '(This Device)' : ''}
                     </Text>
                     {!s.isCurrent && (
                       <Pressable
@@ -823,24 +910,63 @@ export default function ProfileScreen() {
 
           {section === 'appearance' && (
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Appearance</Text>
-              <Pressable onPress={toggleTheme} style={[styles.rowBtn, { borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>
-                  Switch to {theme === 'dark' ? 'Light' : 'Dark'} Theme
-                </Text>
-              </Pressable>
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>App Theme</Text>
+              {(
+                [
+                  ['system', 'System Default', 'Follow Android dark/light setting'],
+                  ['light', 'Light Mode', 'Crisp white & neutral surface'],
+                  ['dark', 'Dark Mode', 'Low-glare charcoal surface'],
+                ] as Array<[ThemeMode, string, string]>
+              ).map(([mode, label, desc]) => {
+                const active = themeMode === mode;
+                return (
+                  <Pressable
+                    key={mode}
+                    onPress={() => setThemeMode(mode)}
+                    style={[
+                      styles.rowBtn,
+                      {
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        borderColor: active ? colors.primary : colors.border,
+                        backgroundColor: active ? colors.primarySoft : 'transparent',
+                        paddingVertical: 10,
+                      },
+                    ]}
+                  >
+                    <View>
+                      <Text style={{ color: active ? colors.primary : colors.text, fontWeight: '700', fontSize: 15 }}>
+                        {label}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 12 }}>{desc}</Text>
+                    </View>
+                    {active && <Ionicons name="checkmark-circle" size={20} color={colors.primary} />}
+                  </Pressable>
+                );
+              })}
             </View>
           )}
 
           {section === 'help' && (
-            <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Help &amp; Support</Text>
-              <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>
-                Use Contacts to sync phone numbers or add classmates privately. Downloaded PDFs live in Library under Downloads.
-              </Text>
-              <Pressable onPress={() => void handleLogout(false)} style={[styles.rowBtn, { borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Sign Out</Text>
-              </Pressable>
+            <View style={{ gap: 14 }}>
+              <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>About CampusChat</Text>
+                <Text style={{ color: colors.muted, fontSize: 14 }}>
+                  Version {appVersion} · Connect. Collaborate. Learn.
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 20 }}>
+                  • Add friends safely via Contacts or Personal Invite Links.{'\n'}
+                  • Tap any chat or group header to open Contact Info or Group Info &amp; Shared Media.{'\n'}
+                  • Use Subjects to organize unit notes, doubts, announcements, and revision cards.
+                </Text>
+              </View>
+              <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>Privacy Policy &amp; Terms</Text>
+                <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>
+                  Your chats, attachments, and private Library items require authenticated membership and are stored in private encrypted storage. You control phone discoverability, read receipts, and account deletion directly from Account &amp; Privacy.
+                </Text>
+              </View>
             </View>
           )}
         </ScrollView>

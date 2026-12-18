@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
-  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -17,12 +16,32 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
-import type { CommunityDTO, ContactDTO, ConversationDTO, GroupInviteDTO, MessageDTO } from '@mca/shared';
+import type {
+  CommunityDTO,
+  ConversationDTO,
+  MessageDTO,
+  MessageType,
+  PublicUserDTO,
+} from '@mca/shared';
+
+interface MessageReceiptInfo {
+  sentAt: string;
+  recipients: Array<{
+    user: PublicUserDTO;
+    deliveredAt: string | null;
+    readAt: string | null;
+  }>;
+}
+import { UserAvatar } from '../../src/components/BrandHeader';
+import { ConversationInfoSheet } from '../../src/components/ConversationInfoSheet';
 import { MobileAttachmentCard } from '../../src/components/MobileAttachmentCard';
 import { SaveKnowledgeSheet } from '../../src/components/SaveKnowledgeSheet';
-import { mobileFetch, MobileApiError, resolveMobileFileUrl, uploadMobileFile } from '../../src/lib/api';
+import { VoiceRecorderBar } from '../../src/components/VoiceRecorderBar';
+import { mobileFetch, MobileApiError, uploadMobileFile } from '../../src/lib/api';
 import {
   enqueueOutboundMessage,
   listOutboundMessages,
@@ -31,39 +50,36 @@ import {
   removeOutboundMessage,
   saveCachedMessages,
   saveLocalDraft,
-  type QueuedOutboundMessage,
 } from '../../src/lib/offlineDb';
 import { connectMobileSocket, getMobileSocket } from '../../src/lib/socket';
 import { useMobileStore } from '../../src/stores/useMobileStore';
 
-const QUICK_REACTIONS = ['👍', '❤️', '🔥', '💡', '✅'];
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥'];
+const EMOJI_PALETTE = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉', '👏', '🎓', '📚', '✅', '⚡', '🤝'];
 
-interface MessageInfoPayload {
-  messageId: string;
-  sentAt: string;
-  editedAt: string | null;
-  recipients: Array<{
-    user: { id: string; displayName: string; username: string };
-    deliveredAt: string | null;
-    readAt: string | null;
-  }>;
-}
-
-function makeClientTempId(): string {
-  return `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-}
+type LocalMessageItem = MessageDTO & {
+  localStatus?: 'pending' | 'failed';
+  localError?: string | null;
+};
 
 function formatDateHeading(iso: string): string {
   const date = new Date(iso);
   const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
   if (date.toDateString() === today.toDateString()) return 'Today';
+  const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
   if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
-  return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-export default function ChatDetailScreen() {
+function makeTempId(): string {
+  return `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function nowIsoString(): string {
+  return new Date().toISOString();
+}
+
+export default function ChatRoomScreen() {
   const { id, title, communityId } = useLocalSearchParams<{
     id: string;
     title?: string;
@@ -71,603 +87,1068 @@ export default function ChatDetailScreen() {
   }>();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { user, colors, typingByConv } = useMobileStore();
+  const { user, colors } = useMobileStore();
+  const flatListRef = useRef<FlatList<LocalMessageItem>>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [draft, setDraft] = useState('');
-  const [cachedMsgs, setCachedMsgs] = useState<MessageDTO[]>([]);
-  const [olderMsgs, setOlderMsgs] = useState<MessageDTO[]>([]);
-  const [queuedMsgs, setQueuedMsgs] = useState<QueuedOutboundMessage[]>([]);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-
   const [replyTo, setReplyTo] = useState<MessageDTO | null>(null);
   const [editingMsg, setEditingMsg] = useState<MessageDTO | null>(null);
-  const [actionTarget, setActionTarget] = useState<MessageDTO | null>(null);
+  const [actionTarget, setActionTarget] = useState<LocalMessageItem | null>(null);
   const [knowledgeTarget, setKnowledgeTarget] = useState<MessageDTO | null>(null);
-  const [forwardTarget, setForwardTarget] = useState<MessageDTO | null>(null);
-  const [infoTarget, setInfoTarget] = useState<{ msg: MessageDTO; info: MessageInfoPayload | null; loading: boolean } | null>(null);
+  const [forwardTargets, setForwardTargets] = useState<MessageDTO[]>([]);
+  const [threadRoot, setThreadRoot] = useState<MessageDTO | null>(null);
+  const [reportTarget, setReportTarget] = useState<MessageDTO | null>(null);
+  const [reportReason, setReportReason] = useState('Inappropriate or harmful content');
+  const [infoTarget, setInfoTarget] = useState<{
+    message: MessageDTO;
+    loading: boolean;
+    info: MessageReceiptInfo | null;
+  } | null>(null);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const selectionMode = selectedIds.size > 0;
 
   const [showPollModal, setShowPollModal] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
 
+  const [showInfoSheet, setShowInfoSheet] = useState(false);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [inChatSearch, setInChatSearch] = useState('');
+  const [pinnedIdx, setPinnedIdx] = useState(0);
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+
+  const [typingUsers, setTypingUsers] = useState<Array<{ userId: string; displayName: string }>>([]);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const uploadAbortRef = useRef<AbortController | null>(null);
+  const [olderState, setOlderState] = useState<{ convId: string; messages: MessageDTO[] }>({
+    convId: '',
+    messages: [],
+  });
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [cachedState, setCachedState] = useState<{ convId: string; messages: MessageDTO[] }>({
+    convId: '',
+    messages: [],
+  });
+  const [optimisticMessages, setOptimisticMessages] = useState<LocalMessageItem[]>([]);
+  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(new Set());
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [showGroupInfo, setShowGroupInfo] = useState(false);
-  const [groupTitleEdit, setGroupTitleEdit] = useState('');
-  const [groupDescEdit, setGroupDescEdit] = useState('');
-  const [groupAddSearch, setGroupAddSearch] = useState('');
-  const [groupBusy, setGroupBusy] = useState(false);
 
-  const communitiesQuery = useQuery({
-    queryKey: ['mobile-communities'],
-    queryFn: () => mobileFetch<{ communities: CommunityDTO[] }>('/api/v1/communities'),
-  });
-
-  const conversationsQuery = useQuery({
-    queryKey: ['mobile-conversations'],
-    queryFn: () => mobileFetch<{ conversations: ConversationDTO[] }>('/api/v1/conversations'),
-  });
+  const cachedConvFromList = useMemo(() => {
+    const listData = queryClient.getQueryData<{ conversations: ConversationDTO[] }>(['mobile-conversations']);
+    return listData?.conversations.find((c) => c.id === id) ?? null;
+  }, [id, queryClient]);
 
   const messagesQuery = useQuery({
     queryKey: ['mobile-messages', id],
     queryFn: async () => {
-      const res = await mobileFetch<{ conversation: ConversationDTO; messages: MessageDTO[] }>(
-        `/api/v1/conversations/${id}/messages`,
-      );
-      setOlderMsgs([]);
+      const res = await mobileFetch<{
+        conversation?: ConversationDTO;
+        messages: MessageDTO[];
+        nextCursor: string | null;
+      }>(`/api/v1/conversations/${id}/messages`);
       void saveCachedMessages(id, res.messages).catch(() => undefined);
+      setNextCursor(res.nextCursor);
       return res;
     },
     enabled: Boolean(id),
   });
 
-  const refreshQueue = useCallback(async () => {
-    if (!id) return;
-    const all = await listOutboundMessages().catch(() => []);
-    setQueuedMsgs(all.filter((q) => q.conversationId === id));
-  }, [id]);
+  // Load communities only when user taps Save to Study Library
+  const communitiesQuery = useQuery({
+    queryKey: ['mobile-communities'],
+    queryFn: () => mobileFetch<{ communities: CommunityDTO[] }>('/api/v1/communities'),
+    enabled: Boolean(knowledgeTarget),
+  });
 
-  const baseMessages = messagesQuery.data?.messages ?? cachedMsgs;
-  const messages = useMemo(
-    () => [...olderMsgs, ...baseMessages.filter((m) => !olderMsgs.some((o) => o.id === m.id))],
-    [baseMessages, olderMsgs],
-  );
-  const reversedMessages = useMemo(() => [...messages].reverse(), [messages]);
-  const conversation = messagesQuery.data?.conversation;
-  const typingUsers = (id ? typingByConv[id] ?? [] : []).filter((t) => t.userId !== user?.id);
+  // Load conversations only when user taps Forward
+  const conversationsQuery = useQuery({
+    queryKey: ['mobile-conversations'],
+    queryFn: () => mobileFetch<{ conversations: ConversationDTO[] }>('/api/v1/conversations'),
+    enabled: forwardTargets.length > 0,
+  });
 
-  const isGroup = conversation?.type === 'GROUP';
+  const threadQuery = useQuery({
+    queryKey: ['mobile-thread', threadRoot?.id],
+    queryFn: () =>
+      mobileFetch<{ root: MessageDTO; replies: MessageDTO[] }>(
+        `/api/v1/conversations/messages/${threadRoot!.id}/thread`,
+      ),
+    enabled: Boolean(threadRoot?.id),
+  });
+
+  const conversation = messagesQuery.data?.conversation ?? cachedConvFromList ?? null;
+
   const isGroupAdmin = Boolean(
-    isGroup && conversation?.participants.some((p) => p.userId === user?.id && p.role === 'ADMIN'),
+    user &&
+      conversation?.type === 'GROUP' &&
+      (conversation.ownerId === user.id ||
+        conversation.participants.some((p) => p.userId === user.id && p.role === 'ADMIN')),
   );
-  const isGroupOwner = Boolean(isGroup && conversation?.ownerId && conversation.ownerId === user?.id);
+  const canPost = useMemo(() => {
+    if (!conversation) return true;
+    if (conversation.type === 'GROUP') {
+      if ((conversation.postingPolicy === 'ADMINS_ONLY' || conversation.isAnnouncementOnly) && !isGroupAdmin) {
+        return false;
+      }
+    }
+    return true;
+  }, [conversation, isGroupAdmin]);
 
-  const groupContactsQuery = useQuery({
-    queryKey: ['mobile-contacts'],
-    queryFn: () => mobileFetch<{ contacts: ContactDTO[] }>('/api/v1/contacts'),
-    enabled: showGroupInfo && isGroupAdmin,
-  });
+  const otherParticipant = useMemo(() => {
+    if (!conversation || conversation.type !== 'DIRECT') return null;
+    return conversation.participants.find((p) => p.userId !== user?.id)?.user ?? null;
+  }, [conversation, user?.id]);
 
-  const groupInvitesQuery = useQuery({
-    queryKey: ['mobile-group-invites', id],
-    queryFn: () => mobileFetch<{ invites: GroupInviteDTO[] }>(`/api/v1/conversations/${id}/invites`),
-    enabled: showGroupInfo && isGroupAdmin && Boolean(id),
-  });
+  const headerTitleText = useMemo(() => {
+    if (conversation?.type === 'SELF') return 'Saved Messages';
+    if (conversation?.title) return conversation.title;
+    if (otherParticipant?.displayName) return otherParticipant.displayName;
+    return title || 'Conversation';
+  }, [conversation?.title, conversation?.type, otherParticipant?.displayName, title]);
 
+  const headerSubtitleText = useMemo(() => {
+    if (typingUsers.length > 0) {
+      return `${typingUsers.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...`;
+    }
+    if (!conversation) return '';
+    if (conversation.type === 'SELF') return 'Private notes & files';
+    if (conversation.type === 'GROUP') {
+      const n = conversation.participants.length;
+      return `${n} ${n === 1 ? 'member' : 'members'} · Tap for group info`;
+    }
+    if (otherParticipant) {
+      if (otherParticipant.isOnline) return 'Online';
+      if (otherParticipant.lastSeenAt) {
+        const d = new Date(otherParticipant.lastSeenAt);
+        if (!Number.isNaN(d.getTime())) {
+          return `Last seen ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        }
+      }
+      return 'Tap for contact info';
+    }
+    return '';
+  }, [conversation, otherParticipant, typingUsers]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 2200);
+  }, []);
+
+  // Load cached messages, draft & queued offline messages immediately
   useEffect(() => {
     if (!id) return;
-    void loadCachedMessages(id).then(setCachedMsgs).catch(() => undefined);
-    void listOutboundMessages()
-      .then((all) => setQueuedMsgs(all.filter((q) => q.conversationId === id)))
-      .catch(() => undefined);
+    void loadCachedMessages(id).then((rows) => {
+      if (rows.length > 0) setCachedState({ convId: id, messages: rows });
+    });
     void loadLocalDraft(id).then((saved) => {
       if (saved) setDraft(saved);
-    }).catch(() => undefined);
-
-    let active = true;
-    let cleanupListeners: (() => void) | undefined;
-    (async () => {
-      const socket = await connectMobileSocket(user?.id);
-      if (!active || !socket) return;
-      socket.emit('conversation:join', { conversationId: id });
-      void mobileFetch(`/api/v1/conversations/${id}/read`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      }).catch(() => undefined);
-
-      const refresh = () => {
-        void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-      };
-      const onMessageNew = (payload: { message: MessageDTO }) => {
-        if (payload.message.conversationId !== id) return;
-        if (payload.message.senderId !== user?.id) {
-          socket.emit('message:delivered', {
+    });
+    void listOutboundMessages().then((queued) => {
+      const convQueued = queued.filter((q) => q.conversationId === id);
+      if (convQueued.length > 0 && user) {
+        setOptimisticMessages(
+          convQueued.map((q) => ({
+            id: q.clientTempId,
             conversationId: id,
-            messageIds: [payload.message.id],
-          });
-          void mobileFetch(`/api/v1/conversations/${id}/read`, {
-            method: 'POST',
-            body: JSON.stringify({}),
-          }).catch(() => undefined);
-        }
-        refresh();
-      };
-      const onMessageUpdated = (payload: { message: MessageDTO }) => {
-        if (payload.message.conversationId === id) refresh();
-      };
-      const onConvEvent = (payload: { conversationId: string }) => {
-        if (payload.conversationId === id) refresh();
-      };
-      socket.on('message:new', onMessageNew);
-      socket.on('message:updated', onMessageUpdated);
-      socket.on('message:deleted', onConvEvent);
-      socket.on('message:hidden', onConvEvent);
-      socket.on('reaction:update', onConvEvent);
-      socket.on('poll:updated', onConvEvent);
-      socket.on('conversation:cleared', onConvEvent);
-      socket.on('receipt:update', onConvEvent);
+            senderId: user.id,
+            sender: user,
+            type: 'TEXT',
+            body: q.body,
+            attachments: [],
+            reactions: [],
+            replyToId: q.replyToId,
+            replyTo: null,
+            replyCount: 0,
+            forwardedFromId: null,
+            forwardedFrom: null,
+            poll: null,
+            pinnedAt: null,
+            pinnedById: null,
+            editedAt: null,
+            deletedAt: null,
+            receipts: { deliveredCount: 0, readCount: 0, deliveredToUserIds: [], readByUserIds: [] },
+            createdAt: q.createdAt,
+            localStatus: q.failed ? 'failed' : 'pending',
+            localError: q.lastError ?? null,
+          })),
+        );
+      }
+    });
+  }, [id, user]);
 
-      cleanupListeners = () => {
-        socket.off('message:new', onMessageNew);
-        socket.off('message:updated', onMessageUpdated);
-        socket.off('message:deleted', onConvEvent);
-        socket.off('message:hidden', onConvEvent);
-        socket.off('reaction:update', onConvEvent);
-        socket.off('poll:updated', onConvEvent);
-        socket.off('conversation:cleared', onConvEvent);
-        socket.off('receipt:update', onConvEvent);
+  // Mark conversation as read once messages load
+  useEffect(() => {
+    if (!id || !messagesQuery.data?.messages.length) return;
+    void mobileFetch(`/api/v1/conversations/${id}/read`, { method: 'POST', body: JSON.stringify({}) })
+      .then(() => {
+        queryClient.setQueryData<{ conversations: ConversationDTO[] }>(['mobile-conversations'], (old) => {
+          if (!old) return old;
+          return {
+            conversations: old.conversations.map((c) =>
+              c.id === id ? { ...c, unreadCount: 0, markedUnread: false } : c,
+            ),
+          };
+        });
+      })
+      .catch(() => undefined);
+  }, [id, messagesQuery.data?.messages.length, queryClient]);
+
+  // Socket room join/leave + live typing + receipt updates + delta sync
+  useEffect(() => {
+    if (!id) return;
+    let mounted = true;
+    let activeSocket: Awaited<ReturnType<typeof connectMobileSocket>> = null;
+
+    void connectMobileSocket(user?.id).then((socket) => {
+      if (!socket || !mounted) return;
+      activeSocket = socket;
+      socket.emit('conversation:join', { conversationId: id });
+
+      const onTyping = (evt: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => {
+        if (evt.conversationId !== id || evt.userId === user?.id) return;
+        setTypingUsers((prev) => {
+          const without = prev.filter((u) => u.userId !== evt.userId);
+          return evt.isTyping ? [...without, { userId: evt.userId, displayName: evt.displayName }] : without;
+        });
       };
-    })();
+
+      const onReceipt = (evt: { conversationId: string }) => {
+        if (evt.conversationId !== id) return;
+        void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+      };
+
+      const onReconnect = () => {
+        socket.emit('conversation:join', { conversationId: id });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+      };
+
+      socket.on('typing:update', onTyping);
+      socket.on('receipt:update', onReceipt);
+      socket.on('connect', onReconnect);
+    });
 
     return () => {
-      active = false;
-      cleanupListeners?.();
+      mounted = false;
+      activeSocket?.emit('conversation:leave', { conversationId: id });
+      activeSocket?.off('typing:update');
+      activeSocket?.off('receipt:update');
+      activeSocket?.off('connect');
     };
-  }, [id, queryClient, refreshQueue, user?.id]);
+  }, [id, queryClient, user?.id]);
 
-  async function sendTextOrAttachment(
-    bodyText: string,
-    attachmentIds: string[] = [],
-    retryQueuedItem?: QueuedOutboundMessage,
-  ) {
+  // Debounced server draft persistence (best-effort)
+  const syncDraft = (txt: string) => {
     if (!id) return;
-    setStatusError(null);
+    void saveLocalDraft(id, txt);
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      void mobileFetch(`/api/v1/conversations/${id}/draft`, {
+        method: 'PUT',
+        body: JSON.stringify({ draftBody: txt.trim() || null }),
+      }).catch(() => undefined);
+    }, 900);
+  };
 
-    if (editingMsg && bodyText.trim() && !retryQueuedItem) {
-      try {
-        await mobileFetch(`/api/v1/conversations/messages/${editingMsg.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ body: bodyText.trim() }),
-        });
-        setEditingMsg(null);
-        setDraft('');
-        void saveLocalDraft(id, '');
-        await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-      } catch (err) {
-        setStatusError(err instanceof MobileApiError ? err.message : 'Failed to edit message');
-      }
-      return;
-    }
-
-    if (!bodyText.trim() && attachmentIds.length === 0) return;
-
-    const clientTempId = retryQueuedItem?.clientTempId ?? makeClientTempId();
-    const payload = {
-      conversationId: id,
-      body: bodyText.trim(),
-      attachmentIds,
-      replyToId: retryQueuedItem ? retryQueuedItem.replyToId : (replyTo?.id ?? null),
-      clientTempId,
-    };
-
-    try {
-      const socket = getMobileSocket();
-      if (socket?.connected) {
-        await new Promise<void>((resolve, reject) => {
-          socket.emit('message:send', payload, (ack) => {
-            if (ack.ok) resolve();
-            else reject(new Error(ack.error || 'Failed to send'));
-          });
-        });
-      } else {
-        await mobileFetch(`/api/v1/conversations/${id}/messages`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
-      if (retryQueuedItem) {
-        await removeOutboundMessage(retryQueuedItem.clientTempId);
-        await refreshQueue();
-      } else {
-        setDraft('');
-        setReplyTo(null);
-        void saveLocalDraft(id, '');
-      }
-      await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-      await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-    } catch (err) {
-      await enqueueOutboundMessage({
-        clientTempId,
-        conversationId: id,
-        body: payload.body,
-        attachmentIds,
-        replyToId: payload.replyToId,
-        createdAt: retryQueuedItem?.createdAt ?? new Date().toISOString(),
-        failed: true,
-        lastError: err instanceof Error ? err.message : 'Failed to send',
-      });
-      await refreshQueue();
-      if (!retryQueuedItem) {
-        setDraft('');
-        setReplyTo(null);
-        void saveLocalDraft(id, '');
-      }
-      setStatusError('Could not send right now. Tap Retry on the message to try again.');
-    }
-  }
-
-  async function handleAttachFile() {
-    setStatusError(null);
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    try {
-      const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-      if (pick.canceled || !pick.assets?.[0]) return;
-      const asset = pick.assets[0];
-      setUploadProgress(0);
-      const uploaded = await uploadMobileFile({
-        uri: asset.uri,
-        fileName: asset.name,
-        mimeType: asset.mimeType ?? 'application/pdf',
-        sizeBytes: asset.size ?? 1024,
-        onProgress: setUploadProgress,
-        signal: controller.signal,
-      });
-      await sendTextOrAttachment(draft || `Shared ${asset.name}`, [uploaded.id]);
-    } catch (err) {
-      if (err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED') {
-        setStatusError('Upload cancelled.');
-      } else {
-        setStatusError(err instanceof Error ? err.message : 'File upload failed');
-      }
-    } finally {
-      setUploadProgress(null);
-      uploadAbortRef.current = null;
-    }
-  }
-
-  async function handleLoadOlder() {
-    const oldest = messages[0];
-    if (!id || !oldest || loadingOlder) return;
+  async function loadOlderMessages() {
+    if (!id || !nextCursor || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const res = await mobileFetch<{ messages: MessageDTO[] }>(
-        `/api/v1/conversations/${id}/messages?before=${encodeURIComponent(oldest.createdAt)}`,
+      const res = await mobileFetch<{ messages: MessageDTO[]; nextCursor: string | null }>(
+        `/api/v1/conversations/${id}/messages?cursor=${encodeURIComponent(nextCursor)}`,
       );
-      if (res.messages.length > 0) {
-        setOlderMsgs((prev) => [...res.messages, ...prev.filter((p) => !res.messages.some((n) => n.id === p.id))]);
-      }
-    } catch (err) {
-      setStatusError(err instanceof MobileApiError ? err.message : 'Could not load earlier messages');
+      setNextCursor(res.nextCursor);
+      setOlderState((prev) => {
+        const current = prev.convId === id ? prev.messages : [];
+        const seen = new Set(current.map((m) => m.id));
+        return {
+          convId: id,
+          messages: [...res.messages.filter((m) => !seen.has(m.id)), ...current],
+        };
+      });
+    } catch {
+      setStatusError('Could not load older messages');
     } finally {
       setLoadingOlder(false);
     }
   }
 
+  const serverMessages = useMemo(
+    () => messagesQuery.data?.messages ?? (cachedState.convId === id ? cachedState.messages : []),
+    [cachedState.convId, cachedState.messages, id, messagesQuery.data?.messages],
+  );
+
+  const allChronological = useMemo<LocalMessageItem[]>(() => {
+    const olderList = olderState.convId === id ? olderState.messages : [];
+    const map = new Map<string, LocalMessageItem>();
+    for (const m of olderList) map.set(m.id, m);
+    for (const m of serverMessages) map.set(m.id, m);
+    for (const opt of optimisticMessages) {
+      if (!map.has(opt.id)) map.set(opt.id, opt);
+    }
+    const list = Array.from(map.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
+    if (!inChatSearch.trim()) return list;
+    const q = inChatSearch.trim().toLowerCase();
+    return list.filter((m) => m.body.toLowerCase().includes(q));
+  }, [id, inChatSearch, olderState.convId, olderState.messages, optimisticMessages, serverMessages]);
+
+  const pinnedMessages = useMemo(
+    () => allChronological.filter((m) => Boolean(m.pinnedAt) && !m.deletedAt),
+    [allChronological],
+  );
+
+  // Inverted FlatList expects newest messages first
+  const reversedMessages = useMemo(() => [...allChronological].reverse(), [allChronological]);
+
+  async function sendTextOrAttachment(
+    text: string,
+    attachmentIds: string[] = [],
+    type: MessageType = 'TEXT',
+    retryTempId?: string,
+  ) {
+    const trimmed = text.trim();
+    if (!trimmed && attachmentIds.length === 0) return;
+    if (!user) return;
+    setStatusError(null);
+
+    if (editingMsg) {
+      try {
+        await mobileFetch(`/api/v1/conversations/messages/${editingMsg.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ body: trimmed }),
+        });
+        setEditingMsg(null);
+        setDraft('');
+        syncDraft('');
+        await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+      } catch (err) {
+        setStatusError(err instanceof MobileApiError ? err.message : 'Unable to edit message');
+      }
+      return;
+    }
+
+    const clientTempId = retryTempId ?? makeTempId();
+    const nowIso = nowIsoString();
+
+    const optimistic: LocalMessageItem = {
+      id: clientTempId,
+      conversationId: id,
+      senderId: user.id,
+      sender: user,
+      type,
+      body: trimmed,
+      attachments: [],
+      reactions: [],
+      replyToId: replyTo?.id ?? null,
+      replyTo: replyTo
+        ? {
+            id: replyTo.id,
+            senderDisplayName: replyTo.sender.displayName,
+            body: replyTo.body,
+            deletedAt: replyTo.deletedAt,
+          }
+        : null,
+      replyCount: 0,
+      forwardedFromId: null,
+      forwardedFrom: null,
+      poll: null,
+      pinnedAt: null,
+      pinnedById: null,
+      editedAt: null,
+      deletedAt: null,
+      receipts: { deliveredCount: 0, readCount: 0, deliveredToUserIds: [], readByUserIds: [] },
+      createdAt: nowIso,
+      localStatus: 'pending',
+    };
+
+    const replyIdToSend = replyTo?.id ?? null;
+    setOptimisticMessages((prev) => [...prev.filter((m) => m.id !== clientTempId), optimistic]);
+    if (!retryTempId && attachmentIds.length === 0) {
+      setDraft('');
+      syncDraft('');
+      setReplyTo(null);
+    }
+
+    try {
+      await enqueueOutboundMessage({
+        clientTempId,
+        conversationId: id,
+        body: trimmed,
+        attachmentIds,
+        replyToId: replyIdToSend,
+        createdAt: nowIso,
+      });
+
+      const socket = getMobileSocket();
+      let sentMsg: MessageDTO | null = null;
+
+      if (socket?.connected && attachmentIds.length === 0) {
+        sentMsg = await new Promise<MessageDTO>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timeout')), 4000);
+          socket.emit(
+            'message:send',
+            {
+              conversationId: id,
+              body: trimmed,
+              clientTempId,
+              replyToId: replyIdToSend ?? undefined,
+            },
+            (ack) => {
+              clearTimeout(timer);
+              if (ack.ok && ack.data?.message) resolve(ack.data.message);
+              else reject(new Error(ack.error ?? 'Send failed'));
+            },
+          );
+        }).catch(() => null);
+      }
+
+      if (!sentMsg) {
+        const rest = await mobileFetch<{ message: MessageDTO }>(`/api/v1/conversations/${id}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({
+            body: trimmed || 'Attachment',
+            type,
+            attachmentIds,
+            replyToId: replyIdToSend,
+            clientTempId,
+          }),
+        });
+        sentMsg = rest.message;
+      }
+
+      await removeOutboundMessage(clientTempId);
+      setOptimisticMessages((prev) => prev.filter((m) => m.id !== clientTempId));
+      queryClient.setQueryData<{
+        conversation?: ConversationDTO;
+        messages: MessageDTO[];
+        nextCursor: string | null;
+      }>(['mobile-messages', id], (old) => {
+        if (!old || !sentMsg) return old;
+        const without = old.messages.filter((m) => m.id !== sentMsg!.id && m.id !== clientTempId);
+        return { ...old, messages: [...without, sentMsg!] };
+      });
+      void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+    } catch (err) {
+      const msg = err instanceof MobileApiError ? err.message : 'Message failed to send. Tap to retry.';
+      setOptimisticMessages((prev) =>
+        prev.map((m) => (m.id === clientTempId ? { ...m, localStatus: 'failed', localError: msg } : m)),
+      );
+      setStatusError(msg);
+    }
+  }
+
+  async function uploadAndSendMedia(file: {
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    durationMs?: number;
+    isVoiceNote?: boolean;
+  }) {
+    setStatusError(null);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    setUploadProgress(5);
+    try {
+      const uploaded = await uploadMobileFile({
+        uri: file.uri,
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+        durationMs: file.durationMs,
+        isVoiceNote: file.isVoiceNote,
+        onProgress: setUploadProgress,
+        signal: controller.signal,
+      });
+      await sendTextOrAttachment(
+        draft.trim() || (file.isVoiceNote ? '' : file.fileName),
+        [uploaded.id],
+        'FILE',
+      );
+    } catch (err) {
+      if (err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED') {
+        setStatusError('Upload cancelled');
+      } else {
+        setStatusError(err instanceof MobileApiError ? err.message : 'Upload failed');
+      }
+    } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
+    }
+  }
+
+  async function handlePickGallery() {
+    setShowAttachMenu(false);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission needed', 'Allow photo library access to send photos and videos.');
+      return;
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images', 'videos'],
+      quality: 0.85,
+    });
+    if (picked.canceled || !picked.assets[0]) return;
+    const asset = picked.assets[0];
+    await uploadAndSendMedia({
+      uri: asset.uri,
+      fileName: asset.fileName ?? `${asset.type === 'video' ? 'video' : 'photo'}-${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+      mimeType: asset.mimeType ?? (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+      sizeBytes: asset.fileSize ?? 80_000,
+    });
+  }
+
+  async function handleCaptureCamera() {
+    setShowAttachMenu(false);
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Camera Permission', 'Allow camera access to take and send photos.');
+      return;
+    }
+    const captured = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images', 'videos'],
+      quality: 0.85,
+    });
+    if (captured.canceled || !captured.assets[0]) return;
+    const asset = captured.assets[0];
+    await uploadAndSendMedia({
+      uri: asset.uri,
+      fileName: asset.fileName ?? `camera-${Date.now()}.jpg`,
+      mimeType: asset.mimeType ?? 'image/jpeg',
+      sizeBytes: asset.fileSize ?? 80_000,
+    });
+  }
+
+  async function handlePickDocument() {
+    setShowAttachMenu(false);
+    const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+    if (pick.canceled || !pick.assets?.[0]) return;
+    const asset = pick.assets[0];
+    await uploadAndSendMedia({
+      uri: asset.uri,
+      fileName: asset.name,
+      mimeType: asset.mimeType ?? 'application/octet-stream',
+      sizeBytes: asset.size ?? 1024,
+    });
+  }
+
   async function handleCreatePoll() {
-    if (!id || !pollQuestion.trim()) return;
-    const cleaned = pollOptions.map((o) => o.trim()).filter(Boolean);
-    if (cleaned.length < 2) {
-      setStatusError('Poll requires at least 2 options.');
+    const cleanOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
+    if (!pollQuestion.trim() || cleanOpts.length < 2) {
+      setStatusError('Poll needs a question and at least 2 options');
       return;
     }
     try {
       await mobileFetch(`/api/v1/conversations/${id}/polls`, {
         method: 'POST',
-        body: JSON.stringify({ question: pollQuestion.trim(), options: cleaned }),
+        body: JSON.stringify({ question: pollQuestion.trim(), options: cleanOpts }),
       });
       setPollQuestion('');
       setPollOptions(['', '']);
       setShowPollModal(false);
       await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
     } catch (err) {
-      setStatusError(err instanceof MobileApiError ? err.message : 'Could not create poll');
+      setStatusError(err instanceof MobileApiError ? err.message : 'Unable to create poll');
     }
   }
 
   async function openMessageInfo(msg: MessageDTO) {
     setActionTarget(null);
-    setInfoTarget({ msg, info: null, loading: true });
+    setInfoTarget({ message: msg, loading: true, info: null });
     try {
-      const info = await mobileFetch<MessageInfoPayload>(`/api/v1/conversations/messages/${msg.id}/info`);
-      setInfoTarget({ msg, info, loading: false });
+      const info = await mobileFetch<MessageReceiptInfo>(
+        `/api/v1/conversations/messages/${msg.id}/info`,
+      );
+      setInfoTarget({ message: msg, loading: false, info });
     } catch {
-      setInfoTarget({ msg, info: null, loading: false });
+      setInfoTarget({ message: msg, loading: false, info: null });
     }
   }
 
+  function toggleSelection(msgId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId);
+      else next.add(msgId);
+      return next;
+    });
+  }
+
+  async function handleBulkDeleteForMe() {
+    const ids = Array.from(selectedIds);
+    Alert.alert('Delete Messages', `Delete ${ids.length} message(s) for yourself?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          void mobileFetch('/api/v1/conversations/messages/bulk-delete', {
+            method: 'POST',
+            body: JSON.stringify({ messageIds: ids, scope: 'me' }),
+          }).then(() => {
+            setSelectedIds(new Set());
+            void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+          });
+        },
+      },
+    ]);
+  }
+
+  async function handleBulkCopy() {
+    const selectedMsgs = allChronological.filter((m) => selectedIds.has(m.id) && m.body);
+    const combined = selectedMsgs.map((m) => m.body).join('\n');
+    if (combined) {
+      await Clipboard.setStringAsync(combined);
+      showToast(`Copied ${selectedMsgs.length} message(s)`);
+    }
+    setSelectedIds(new Set());
+  }
+
+  const activePinned = pinnedMessages[pinnedIdx % Math.max(1, pinnedMessages.length)] ?? null;
+
   return (
     <SafeAreaView edges={['bottom']} style={[styles.container, { backgroundColor: colors.background }]}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
-      >
-        <Stack.Screen
-          options={{
-            headerShown: true,
-            title: title ?? conversation?.title ?? 'Chat',
-            headerRight: isGroup
-              ? () => (
-                  <Pressable
-                    onPress={() => {
-                      setGroupTitleEdit(conversation?.title ?? '');
-                      setGroupDescEdit(conversation?.description ?? '');
-                      setGroupAddSearch('');
-                      setShowGroupInfo(true);
-                    }}
-                    accessibilityLabel="Group Info"
-                    style={{ paddingHorizontal: 8, paddingVertical: 6 }}
-                  >
-                    <Ionicons name="information-circle-outline" size={24} color={colors.text} />
-                  </Pressable>
-                )
-              : undefined,
+      <Stack.Screen
+        options={{
+          headerTitle: selectionMode
+            ? `${selectedIds.size} selected`
+            : () => (
+                <Pressable
+                  onPress={() => setShowInfoSheet(true)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}
+                >
+                  <UserAvatar
+                    name={headerTitleText}
+                    uri={conversation?.type === 'GROUP' ? conversation.avatarUrl : otherParticipant?.avatarUrl}
+                    size={34}
+                    isGroup={conversation?.type === 'GROUP'}
+                    isSelf={conversation?.type === 'SELF'}
+                    online={Boolean(otherParticipant?.isOnline)}
+                  />
+                  <View style={{ maxWidth: 200 }}>
+                    <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>
+                      {headerTitleText}
+                    </Text>
+                    {headerSubtitleText ? (
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 11,
+                          fontWeight: typingUsers.length > 0 || otherParticipant?.isOnline ? '700' : '500',
+                          color:
+                            typingUsers.length > 0 || otherParticipant?.isOnline
+                              ? colors.primary
+                              : colors.muted,
+                        }}
+                      >
+                        {headerSubtitleText}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              ),
+          headerRight: () =>
+            selectionMode ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Pressable onPress={() => void handleBulkCopy()} style={{ padding: 6 }}>
+                  <Ionicons name="copy-outline" size={20} color={colors.text} />
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    const targets = allChronological.filter((m) => selectedIds.has(m.id));
+                    setForwardTargets(targets);
+                  }}
+                  style={{ padding: 6 }}
+                >
+                  <Ionicons name="arrow-redo-outline" size={20} color={colors.text} />
+                </Pressable>
+                <Pressable onPress={() => void handleBulkDeleteForMe()} style={{ padding: 6 }}>
+                  <Ionicons name="trash-outline" size={20} color={colors.danger} />
+                </Pressable>
+                <Pressable onPress={() => setSelectedIds(new Set())} style={{ padding: 6 }}>
+                  <Ionicons name="close" size={22} color={colors.text} />
+                </Pressable>
+              </View>
+            ) : (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                <Pressable onPress={() => setShowSearchBar((s) => !s)} style={{ padding: 8 }}>
+                  <Ionicons name="search-outline" size={20} color={colors.text} />
+                </Pressable>
+                <Pressable onPress={() => setShowInfoSheet(true)} style={{ padding: 8 }}>
+                  <Ionicons name="information-circle-outline" size={22} color={colors.text} />
+                </Pressable>
+              </View>
+            ),
+        }}
+      />
+
+      {showSearchBar && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            backgroundColor: colors.surface,
+            borderBottomWidth: 1,
+            borderBottomColor: colors.border,
           }}
-        />
+        >
+          <Ionicons name="search" size={16} color={colors.muted} />
+          <TextInput
+            value={inChatSearch}
+            onChangeText={setInChatSearch}
+            autoFocus
+            placeholder="Find messages in this chat..."
+            placeholderTextColor={colors.muted}
+            style={{ flex: 1, color: colors.text, fontSize: 15, paddingVertical: 4 }}
+          />
+          <Pressable
+            onPress={() => {
+              setInChatSearch('');
+              setShowSearchBar(false);
+            }}
+          >
+            <Text style={{ color: colors.primary, fontWeight: '700' }}>Done</Text>
+          </Pressable>
+        </View>
+      )}
 
-        {statusError && (
-          <View style={{ backgroundColor: colors.primarySoft, paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Text style={{ color: colors.text, fontSize: 13, flex: 1 }}>{statusError}</Text>
-            <Pressable onPress={() => setStatusError(null)} style={{ padding: 6 }}>
-              <Ionicons name="close" size={18} color={colors.muted} />
-            </Pressable>
+      {/* Pinned Message Banner */}
+      {activePinned && (
+        <Pressable
+          onPress={() => setPinnedIdx((i) => i + 1)}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            backgroundColor: colors.primarySoft,
+            borderBottomWidth: 1,
+            borderBottomColor: colors.border,
+            gap: 10,
+          }}
+        >
+          <Ionicons name="pin" size={16} color={colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>
+              Pinned message {pinnedMessages.length > 1 ? `(${(pinnedIdx % pinnedMessages.length) + 1}/${pinnedMessages.length})` : ''}
+            </Text>
+            <Text numberOfLines={1} style={{ fontSize: 13, color: colors.text }}>
+              {activePinned.body || 'Pinned attachment'}
+            </Text>
           </View>
-        )}
+        </Pressable>
+      )}
 
-        {messagesQuery.isLoading && messages.length === 0 ? (
+      {statusError && (
+        <Pressable
+          onPress={() => setStatusError(null)}
+          style={{ backgroundColor: colors.danger, paddingHorizontal: 14, paddingVertical: 8 }}
+        >
+          <Text style={{ color: '#FFF', fontSize: 13, fontWeight: '600' }}>{statusError}</Text>
+        </Pressable>
+      )}
+
+      {toastMsg && (
+        <View style={{ backgroundColor: '#18181B', paddingHorizontal: 14, paddingVertical: 8, alignItems: 'center' }}>
+          <Text style={{ color: '#FFF', fontSize: 13, fontWeight: '600' }}>{toastMsg}</Text>
+        </View>
+      )}
+
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={90}
+        style={{ flex: 1 }}
+      >
+        {messagesQuery.isLoading && serverMessages.length === 0 ? (
           <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
             <ActivityIndicator size="large" color={colors.primary} />
           </View>
         ) : (
-          <FlatList
-            data={reversedMessages}
-            inverted
-            keyExtractor={(m) => m.id}
-            contentContainerStyle={{ padding: 12, gap: 10 }}
-            ListHeaderComponent={
-              queuedMsgs.length > 0 ? (
-                <View style={{ gap: 8, marginTop: 8 }}>
-                  {queuedMsgs.map((qm) => (
-                    <View
-                      key={qm.clientTempId}
+          <View style={{ flex: 1, position: 'relative' }}>
+            <FlatList
+              ref={flatListRef}
+              inverted
+              data={reversedMessages}
+              keyExtractor={(m) => m.id}
+              contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 10 }}
+              onScroll={(e) => setIsScrolledUp(e.nativeEvent.contentOffset.y > 260)}
+              scrollEventThrottle={100}
+              ListFooterComponent={
+                nextCursor ? (
+                  <Pressable
+                    onPress={() => void loadOlderMessages()}
+                    disabled={loadingOlder}
+                    style={{ alignSelf: 'center', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.subtle, marginVertical: 10 }}
+                  >
+                    <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>
+                      {loadingOlder ? 'Loading...' : 'Load older messages'}
+                    </Text>
+                  </Pressable>
+                ) : undefined
+              }
+              ListEmptyComponent={
+                <View style={{ padding: 28, alignItems: 'center' }}>
+                  <Text style={{ color: colors.muted, fontSize: 14 }}>
+                    No messages yet. Say hello!
+                  </Text>
+                </View>
+              }
+              renderItem={({ item, index }) => {
+                const isMine = item.senderId === user?.id;
+                const isSelected = selectedIds.has(item.id);
+                const prevChronological = reversedMessages[index + 1];
+                const showDateSep =
+                  !prevChronological ||
+                  new Date(item.createdAt).toDateString() !== new Date(prevChronological.createdAt).toDateString();
+                const groupedWithPrev =
+                  Boolean(prevChronological) &&
+                  !showDateSep &&
+                  prevChronological.senderId === item.senderId &&
+                  new Date(item.createdAt).getTime() - new Date(prevChronological.createdAt).getTime() < 5 * 60 * 1000;
+
+                return (
+                  <View>
+                    {showDateSep && (
+                      <View style={{ alignItems: 'center', marginVertical: 10 }}>
+                        <View style={{ backgroundColor: colors.subtle, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999 }}>
+                          <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
+                            {formatDateHeading(item.createdAt)}
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+
+                    <Pressable
+                      onPress={() => {
+                        if (selectionMode) {
+                          toggleSelection(item.id);
+                        } else if (item.localStatus === 'failed') {
+                          void sendTextOrAttachment(
+                            item.body,
+                            item.attachments.map((a) => a.id),
+                            item.attachments.length > 0 ? 'FILE' : 'TEXT',
+                            item.id,
+                          );
+                        }
+                      }}
+                      onLongPress={() => {
+                        if (item.deletedAt) return;
+                        if (selectionMode) {
+                          toggleSelection(item.id);
+                        } else {
+                          setActionTarget(item);
+                        }
+                      }}
                       style={[
                         styles.bubble,
                         {
-                          alignSelf: 'flex-end',
-                          backgroundColor: colors.primary,
-                          opacity: 0.85,
+                          alignSelf: isMine ? 'flex-end' : 'flex-start',
+                          marginTop: groupedWithPrev ? 2 : 8,
+                          backgroundColor: isSelected
+                            ? colors.primarySoft
+                            : isMine
+                              ? colors.bubbleMine
+                              : colors.bubbleOther,
+                          borderColor: isSelected ? colors.primary : colors.border,
+                          borderWidth: isSelected || !isMine ? 1 : 0,
+                          opacity: item.localStatus === 'pending' ? 0.8 : 1,
                         },
                       ]}
                     >
-                      <Text style={{ color: '#FFF', fontSize: 16 }}>{qm.body || 'Attachment'}</Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
-                        <Text style={{ color: '#FECACA', fontSize: 12, fontWeight: '600' }}>
-                          {qm.failed ? 'Failed to send' : 'Pending'}
-                        </Text>
-                        <Pressable
-                          onPress={() => void sendTextOrAttachment(qm.body, qm.attachmentIds, qm)}
-                          style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.22)' }}
-                        >
-                          <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '700' }}>Retry</Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              ) : undefined
-            }
-            ListFooterComponent={
-              messages.length >= 20 ? (
-                <Pressable onPress={() => void handleLoadOlder()} style={{ alignItems: 'center', paddingVertical: 12 }}>
-                  <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>
-                    {loadingOlder ? 'Loading...' : 'Load older messages'}
-                  </Text>
-                </Pressable>
-              ) : undefined
-            }
-            renderItem={({ item, index }) => {
-              const isMine = item.senderId === user?.id;
-              const prevChronological = reversedMessages[index + 1];
-              const showDateSep =
-                !prevChronological ||
-                new Date(item.createdAt).toDateString() !== new Date(prevChronological.createdAt).toDateString();
-              const groupedWithPrev =
-                Boolean(prevChronological) &&
-                !showDateSep &&
-                prevChronological.senderId === item.senderId &&
-                new Date(item.createdAt).getTime() - new Date(prevChronological.createdAt).getTime() < 5 * 60 * 1000;
-
-              return (
-                <View>
-                  {showDateSep && (
-                    <View style={{ alignItems: 'center', marginVertical: 10 }}>
-                      <View style={{ backgroundColor: colors.subtle, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999 }}>
-                        <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
-                          {formatDateHeading(item.createdAt)}
-                        </Text>
-                      </View>
-                    </View>
-                  )}
-
-                  <Pressable
-                    onLongPress={() => {
-                      if (!item.deletedAt) setActionTarget(item);
-                    }}
-                    style={[
-                      styles.bubble,
-                      {
-                        alignSelf: isMine ? 'flex-end' : 'flex-start',
-                        marginTop: groupedWithPrev ? 2 : 8,
-                        backgroundColor: isMine ? colors.bubbleMine : colors.bubbleOther,
-                        borderColor: colors.border,
-                        borderWidth: isMine ? 0 : 1,
-                      },
-                    ]}
-                  >
-                    {!isMine &&
-                      !groupedWithPrev &&
-                      conversation?.type !== 'DIRECT' &&
-                      conversation?.type !== 'SELF' && (
-                        <Text style={{ fontSize: 13, fontWeight: '700', color: colors.primary, marginBottom: 2 }}>
-                          {item.sender.displayName}
-                        </Text>
-                      )}
-
-                    {item.forwardedFrom && (
-                      <Text style={{ fontSize: 12, fontStyle: 'italic', color: isMine ? '#DBEAFE' : colors.muted, marginBottom: 4 }}>
-                        Forwarded from {item.forwardedFrom.senderDisplayName}
-                      </Text>
-                    )}
-
-                    {item.replyTo && (
-                      <View
-                        style={{
-                          borderLeftWidth: 2,
-                          borderLeftColor: isMine ? '#93C5FD' : colors.primary,
-                          paddingLeft: 8,
-                          marginBottom: 4,
-                        }}
-                      >
-                        <Text style={{ fontSize: 13, fontWeight: '700', color: isMine ? '#DBEAFE' : colors.primary }}>
-                          {item.replyTo.senderDisplayName}
-                        </Text>
-                        <Text numberOfLines={1} style={{ fontSize: 13, color: isMine ? '#E0E7FF' : colors.muted }}>
-                          {item.replyTo.body}
-                        </Text>
-                      </View>
-                    )}
-
-                    {item.deletedAt ? (
-                      <Text style={{ color: isMine ? '#E0E7FF' : colors.muted, fontSize: 15, fontStyle: 'italic' }}>
-                        Message deleted
-                      </Text>
-                    ) : (
-                      <>
-                        {Boolean(item.body) && (
-                          <Text selectable style={{ color: isMine ? '#FFFFFF' : colors.text, fontSize: 16, lineHeight: 22 }}>
-                            {item.body}
+                      {!isMine &&
+                        !groupedWithPrev &&
+                        conversation?.type !== 'DIRECT' &&
+                        conversation?.type !== 'SELF' && (
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary, marginBottom: 2 }}>
+                            {item.sender.displayName}
                           </Text>
                         )}
 
-                        {item.poll && (
-                          <View style={{ marginTop: 8, gap: 6, minWidth: 220 }}>
-                            <Text style={{ fontWeight: '700', fontSize: 15, color: isMine ? '#FFF' : colors.text }}>
-                              {item.poll.question}
+                      {item.forwardedFrom && (
+                        <Text style={{ fontSize: 11, fontStyle: 'italic', color: isMine ? '#DBEAFE' : colors.muted, marginBottom: 4 }}>
+                          Forwarded from {item.forwardedFrom.senderDisplayName}
+                        </Text>
+                      )}
+
+                      {item.replyTo && (
+                        <View
+                          style={{
+                            borderLeftWidth: 2,
+                            borderLeftColor: isMine ? '#93C5FD' : colors.primary,
+                            paddingLeft: 8,
+                            marginBottom: 4,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: isMine ? '#DBEAFE' : colors.primary }}>
+                            {item.replyTo.senderDisplayName}
+                          </Text>
+                          <Text numberOfLines={1} style={{ fontSize: 12, color: isMine ? '#E0E7FF' : colors.muted }}>
+                            {item.replyTo.body}
+                          </Text>
+                        </View>
+                      )}
+
+                      {item.deletedAt ? (
+                        <Text style={{ color: isMine ? '#E0E7FF' : colors.muted, fontSize: 14, fontStyle: 'italic' }}>
+                          Message deleted
+                        </Text>
+                      ) : (
+                        <>
+                          {Boolean(item.body) && (
+                            <Text selectable style={{ color: isSelected ? colors.text : isMine ? '#FFFFFF' : colors.text, fontSize: 15, lineHeight: 21 }}>
+                              {item.body}
                             </Text>
-                            {item.poll.options.map((opt) => {
-                              const total = Math.max(1, item.poll!.totalVotes);
-                              const pct = Math.round((opt.voteCount / total) * 100);
-                              return (
-                                <Pressable
-                                  key={opt.id}
-                                  onPress={async () => {
-                                    await mobileFetch(`/api/v1/conversations/polls/${item.poll!.id}/vote`, {
-                                      method: 'POST',
-                                      body: JSON.stringify({ optionId: opt.id }),
-                                    });
-                                    await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-                                  }}
-                                  style={{
-                                    borderRadius: 10,
-                                    borderWidth: 1,
-                                    borderColor: opt.hasVoted
-                                      ? isMine
-                                        ? '#FFF'
-                                        : colors.primary
-                                      : isMine
-                                        ? 'rgba(255,255,255,0.3)'
-                                        : colors.border,
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 10,
-                                  }}
-                                >
-                                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <Text style={{ color: isMine ? '#FFF' : colors.text, fontSize: 14, fontWeight: opt.hasVoted ? '700' : '500' }}>
-                                      {opt.hasVoted ? '✓ ' : ''}{opt.text}
-                                    </Text>
-                                    <Text style={{ color: isMine ? '#DBEAFE' : colors.muted, fontSize: 12 }}>
-                                      {opt.voteCount} ({pct}%)
-                                    </Text>
-                                  </View>
-                                </Pressable>
-                              );
-                            })}
-                          </View>
+                          )}
+
+                          {item.poll && (
+                            <View style={{ marginTop: 8, gap: 6, minWidth: 220 }}>
+                              <Text style={{ fontWeight: '700', fontSize: 14, color: isMine ? '#FFF' : colors.text }}>
+                                {item.poll.question}
+                              </Text>
+                              {item.poll.options.map((opt) => {
+                                const total = Math.max(1, item.poll!.totalVotes);
+                                const pct = Math.round((opt.voteCount / total) * 100);
+                                return (
+                                  <Pressable
+                                    key={opt.id}
+                                    onPress={async () => {
+                                      await mobileFetch(`/api/v1/conversations/polls/${item.poll!.id}/vote`, {
+                                        method: 'POST',
+                                        body: JSON.stringify({ optionId: opt.id }),
+                                      });
+                                      await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+                                    }}
+                                    style={{
+                                      borderRadius: 10,
+                                      borderWidth: 1,
+                                      borderColor: opt.hasVoted
+                                        ? isMine
+                                          ? '#FFF'
+                                          : colors.primary
+                                        : isMine
+                                          ? 'rgba(255,255,255,0.3)'
+                                          : colors.border,
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 8,
+                                    }}
+                                  >
+                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                      <Text style={{ color: isMine ? '#FFF' : colors.text, fontSize: 13, fontWeight: opt.hasVoted ? '700' : '500' }}>
+                                        {opt.hasVoted ? '✓ ' : ''}{opt.text}
+                                      </Text>
+                                      <Text style={{ color: isMine ? '#DBEAFE' : colors.muted, fontSize: 11 }}>
+                                        {opt.voteCount} ({pct}%)
+                                      </Text>
+                                    </View>
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
+                          )}
+
+                          {item.attachments.map((att) => (
+                            <MobileAttachmentCard
+                              key={att.id}
+                              attachment={att}
+                              communityId={conversation?.communityId ?? communityId}
+                              invertedBubble={isMine}
+                            />
+                          ))}
+                        </>
+                      )}
+
+                      {item.reactions.length > 0 && (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                          {item.reactions.map((r) => (
+                            <Pressable
+                              key={r.emoji}
+                              onPress={async () => {
+                                await mobileFetch(`/api/v1/conversations/messages/${item.id}/reactions`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ emoji: r.emoji }),
+                                });
+                                await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+                              }}
+                              style={{
+                                borderRadius: 999,
+                                paddingHorizontal: 8,
+                                paddingVertical: 2,
+                                backgroundColor: isMine ? 'rgba(255,255,255,0.2)' : colors.subtle,
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, color: isMine ? '#FFF' : colors.text }}>
+                                {r.emoji} {r.count}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
+
+                      <View style={styles.metaRow}>
+                        {item.pinnedAt && (
+                          <Ionicons name="pin" size={11} color={isMine ? '#DBEAFE' : colors.primary} style={{ marginRight: 4 }} />
                         )}
-
-                        {item.attachments.map((att) => (
-                          <MobileAttachmentCard
-                            key={att.id}
-                            attachment={att}
-                            communityId={conversation?.communityId ?? communityId}
-                            invertedBubble={isMine}
-                          />
-                        ))}
-                      </>
-                    )}
-
-                    {item.reactions.length > 0 && (
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                        {item.reactions.map((r) => (
-                          <View
-                            key={r.emoji}
-                            style={{
-                              borderRadius: 999,
-                              paddingHorizontal: 8,
-                              paddingVertical: 3,
-                              backgroundColor: isMine ? 'rgba(255,255,255,0.2)' : colors.subtle,
-                            }}
-                          >
-                            <Text style={{ fontSize: 13, color: isMine ? '#FFF' : colors.text }}>
-                              {r.emoji} {r.count}
+                        {item.editedAt && !item.deletedAt && (
+                          <Text style={{ fontSize: 11, color: isMine ? '#DBEAFE' : colors.muted, marginRight: 4 }}>
+                            edited
+                          </Text>
+                        )}
+                        <Text style={{ fontSize: 11, color: isSelected ? colors.muted : isMine ? '#E0E7FF' : colors.muted }}>
+                          {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </Text>
+                        {isMine && (
+                          item.localStatus === 'failed' ? (
+                            <Text style={{ fontSize: 11, color: '#FECACA', fontWeight: '700' }}> · Failed (Tap to retry)</Text>
+                          ) : item.localStatus === 'pending' ? (
+                            <Ionicons name="time-outline" size={12} color="#E0E7FF" style={{ marginLeft: 3 }} />
+                          ) : (
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: item.receipts.readCount > 0 ? '#93C5FD' : '#E4E4E7' }}>
+                              {item.receipts.readCount > 0 || item.receipts.deliveredCount > 0 ? ' ✓✓' : ' ✓'}
                             </Text>
-                          </View>
-                        ))}
+                          )
+                        )}
                       </View>
-                    )}
+                    </Pressable>
+                  </View>
+                );
+              }}
+            />
 
-                    <View style={styles.metaRow}>
-                      {item.pinnedAt && (
-                        <Ionicons name="pin" size={12} color={isMine ? '#DBEAFE' : colors.primary} style={{ marginRight: 4 }} />
-                      )}
-                      {item.editedAt && !item.deletedAt && (
-                        <Text style={{ fontSize: 12, color: isMine ? '#DBEAFE' : colors.muted, marginRight: 4 }}>
-                          edited
-                        </Text>
-                      )}
-                      <Text style={{ fontSize: 12, color: isMine ? '#E0E7FF' : colors.muted }}>
-                        {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </Text>
-                      {isMine && (
-                        <Text style={{ fontSize: 12, color: item.receipts.readCount > 0 ? '#93C5FD' : '#E4E4E7' }}>
-                          {item.receipts.readCount > 0 || item.receipts.deliveredCount > 0 ? ' ✓✓' : ' ✓'}
-                        </Text>
-                      )}
-                    </View>
-                  </Pressable>
-                </View>
-              );
-            }}
-          />
-        )}
-
-        {typingUsers.length > 0 && (
-          <Text style={{ paddingHorizontal: 14, paddingBottom: 4, fontSize: 13, color: colors.muted }}>
-            {typingUsers.map((t) => t.displayName).join(', ')} typing...
-          </Text>
+            {isScrolledUp && (
+              <Pressable
+                onPress={() => flatListRef.current?.scrollToOffset({ offset: 0, animated: true })}
+                accessibilityLabel="Scroll to latest message"
+                style={{
+                  position: 'absolute',
+                  right: 16,
+                  bottom: 14,
+                  width: 42,
+                  height: 42,
+                  borderRadius: 21,
+                  backgroundColor: colors.surface,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  elevation: 3,
+                }}
+              >
+                <Ionicons name="chevron-down" size={22} color={colors.text} />
+              </Pressable>
+            )}
+          </View>
         )}
 
         {(replyTo || editingMsg || uploadProgress !== null) && (
@@ -685,7 +1166,7 @@ export default function ChatDetailScreen() {
                 setReplyTo(null);
                 setEditingMsg(null);
               }}
-              style={{ padding: 8 }}
+              style={{ padding: 6 }}
             >
               <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '700' }}>
                 {uploadProgress !== null ? 'Cancel Upload' : 'Cancel'}
@@ -694,42 +1175,146 @@ export default function ChatDetailScreen() {
           </View>
         )}
 
-        <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
-          <Pressable onPress={() => void handleAttachFile()} disabled={uploadProgress !== null} style={styles.iconBtn} accessibilityLabel="Attach file">
-            <Ionicons name="attach" size={24} color={colors.muted} />
-          </Pressable>
-          <Pressable onPress={() => setShowPollModal(true)} style={styles.iconBtn} accessibilityLabel="Create Poll">
-            <Ionicons name="bar-chart-outline" size={22} color={colors.muted} />
-          </Pressable>
-          <TextInput
-            value={draft}
-            onChangeText={(txt) => {
-              setDraft(txt);
-              if (id) void saveLocalDraft(id, txt);
-              getMobileSocket()?.emit(txt.length > 0 ? 'typing:start' : 'typing:stop', {
-                conversationId: id,
-              });
-            }}
-            placeholder={editingMsg ? 'Edit message...' : 'Message...'}
-            placeholderTextColor={colors.muted}
-            style={[styles.input, { color: colors.text, backgroundColor: colors.subtle }]}
-          />
-          <Pressable
-            onPress={() => void sendTextOrAttachment(draft)}
-            style={[styles.sendBtn, { backgroundColor: colors.primary }]}
-            accessibilityLabel="Send message"
+        {showEmojiPicker && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border, maxHeight: 48 }}
+            contentContainerStyle={{ paddingHorizontal: 10, alignItems: 'center', gap: 6 }}
           >
-            <Ionicons name={editingMsg ? 'checkmark' : 'send'} size={20} color="#FFF" />
-          </Pressable>
-        </View>
+            {EMOJI_PALETTE.map((em) => (
+              <Pressable
+                key={em}
+                onPress={() => {
+                  const next = `${draft}${em}`;
+                  setDraft(next);
+                  syncDraft(next);
+                }}
+                style={{ paddingHorizontal: 8, paddingVertical: 6 }}
+              >
+                <Text style={{ fontSize: 22 }}>{em}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        )}
+
+        {!canPost ? (
+          <View
+            style={{
+              backgroundColor: colors.surface,
+              borderTopWidth: 1,
+              borderTopColor: colors.border,
+              padding: 14,
+              alignItems: 'center',
+            }}
+          >
+            <Text style={{ color: colors.muted, fontSize: 13, fontWeight: '600' }}>
+              Only group administrators can send messages in this group.
+            </Text>
+          </View>
+        ) : recordingVoice ? (
+          <VoiceRecorderBar
+            onCancel={() => setRecordingVoice(false)}
+            onSendVoice={async (file) => {
+              setRecordingVoice(false);
+              await uploadAndSendMedia({ ...file, isVoiceNote: true });
+            }}
+          />
+        ) : (
+          <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
+            <Pressable
+              onPress={() => setShowEmojiPicker((v) => !v)}
+              style={styles.iconBtn}
+              accessibilityLabel="Toggle Emoji"
+            >
+              <Ionicons name={showEmojiPicker ? 'keypad-outline' : 'happy-outline'} size={22} color={colors.muted} />
+            </Pressable>
+            <Pressable
+              onPress={() => setShowAttachMenu(true)}
+              disabled={uploadProgress !== null}
+              style={styles.iconBtn}
+              accessibilityLabel="Attach media or document"
+            >
+              <Ionicons name="add-circle-outline" size={24} color={colors.muted} />
+            </Pressable>
+            <TextInput
+              value={draft}
+              onChangeText={(txt) => {
+                setDraft(txt);
+                syncDraft(txt);
+                getMobileSocket()?.emit(txt.length > 0 ? 'typing:start' : 'typing:stop', {
+                  conversationId: id,
+                });
+              }}
+              multiline
+              placeholder={editingMsg ? 'Edit message...' : 'Message...'}
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, backgroundColor: colors.subtle }]}
+            />
+            {draft.trim() || editingMsg ? (
+              <Pressable
+                onPress={() => void sendTextOrAttachment(draft)}
+                style={[styles.sendBtn, { backgroundColor: colors.primary }]}
+                accessibilityLabel="Send message"
+              >
+                <Ionicons name={editingMsg ? 'checkmark' : 'send'} size={18} color="#FFF" />
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => setRecordingVoice(true)}
+                disabled={uploadProgress !== null}
+                style={[styles.sendBtn, { backgroundColor: colors.primary }]}
+                accessibilityLabel="Record Voice Message"
+              >
+                <Ionicons name="mic" size={20} color="#FFF" />
+              </Pressable>
+            )}
+          </View>
+        )}
       </KeyboardAvoidingView>
 
-      {/* Message Action Sheet */}
+      {/* Attachment Picker Sheet */}
+      <Modal visible={showAttachMenu} transparent animationType="slide" onRequestClose={() => setShowAttachMenu(false)}>
+        <Pressable style={styles.backdrop} onPress={() => setShowAttachMenu(false)}>
+          <View style={[styles.sheetCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, marginBottom: 6 }}>
+              Share in Chat
+            </Text>
+            <Pressable onPress={() => void handlePickGallery()} style={[styles.sheetAction, { borderColor: colors.border }]}>
+              <Ionicons name="images-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>Photo &amp; Video Gallery</Text>
+            </Pressable>
+            <Pressable onPress={() => void handleCaptureCamera()} style={[styles.sheetAction, { borderColor: colors.border }]}>
+              <Ionicons name="camera-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>Camera</Text>
+            </Pressable>
+            <Pressable onPress={() => void handlePickDocument()} style={[styles.sheetAction, { borderColor: colors.border }]}>
+              <Ionicons name="document-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>Document / PDF</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setShowAttachMenu(false);
+                setShowPollModal(true);
+              }}
+              style={[styles.sheetAction, { borderColor: colors.border }]}
+            >
+              <Ionicons name="bar-chart-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontWeight: '600', fontSize: 15 }}>Create Poll</Text>
+            </Pressable>
+            <Pressable onPress={() => setShowAttachMenu(false)} style={{ alignItems: 'center', paddingVertical: 12 }}>
+              <Text style={{ color: colors.muted, fontWeight: '700' }}>Cancel</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Message Long-Press Action Sheet */}
       <Modal visible={Boolean(actionTarget)} transparent animationType="slide" onRequestClose={() => setActionTarget(null)}>
         <Pressable style={styles.backdrop} onPress={() => setActionTarget(null)}>
-          <View style={[styles.sheetCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.sheetCard, { backgroundColor: colors.surface, borderColor: colors.border, maxHeight: '85%' }]}>
             {actionTarget && (
-              <>
+              <ScrollView>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>
                   {QUICK_REACTIONS.map((emoji) => (
                     <Pressable
@@ -742,9 +1327,9 @@ export default function ChatDetailScreen() {
                         setActionTarget(null);
                         await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
                       }}
-                      style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.subtle, alignItems: 'center', justifyContent: 'center' }}
+                      style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: colors.subtle, alignItems: 'center', justifyContent: 'center' }}
                     >
-                      <Text style={{ fontSize: 22 }}>{emoji}</Text>
+                      <Text style={{ fontSize: 20 }}>{emoji}</Text>
                     </Pressable>
                   ))}
                 </View>
@@ -763,7 +1348,18 @@ export default function ChatDetailScreen() {
 
                 <Pressable
                   onPress={() => {
-                    setForwardTarget(actionTarget);
+                    setThreadRoot(actionTarget);
+                    setActionTarget(null);
+                  }}
+                  style={[styles.sheetAction, { borderColor: colors.border }]}
+                >
+                  <Ionicons name="chatbox-ellipses-outline" size={20} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>View Thread</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setForwardTargets([actionTarget]);
                     setActionTarget(null);
                   }}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
@@ -777,14 +1373,26 @@ export default function ChatDetailScreen() {
                     onPress={async () => {
                       const msgText = actionTarget.body;
                       setActionTarget(null);
-                      await Share.share({ message: msgText }).catch(() => undefined);
+                      await Clipboard.setStringAsync(msgText);
+                      showToast('Message copied to clipboard');
                     }}
                     style={[styles.sheetAction, { borderColor: colors.border }]}
                   >
-                    <Ionicons name="share-outline" size={20} color={colors.text} />
-                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Share / Copy Text</Text>
+                    <Ionicons name="copy-outline" size={20} color={colors.text} />
+                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Copy Text</Text>
                   </Pressable>
                 )}
+
+                <Pressable
+                  onPress={() => {
+                    toggleSelection(actionTarget.id);
+                    setActionTarget(null);
+                  }}
+                  style={[styles.sheetAction, { borderColor: colors.border }]}
+                >
+                  <Ionicons name="checkbox-outline" size={20} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Select Multiple</Text>
+                </Pressable>
 
                 <Pressable
                   onPress={async () => {
@@ -805,28 +1413,40 @@ export default function ChatDetailScreen() {
 
                 <Pressable
                   onPress={async () => {
+                    const isSaved = bookmarkedIds.has(actionTarget.id);
                     await mobileFetch(`/api/v1/bookmarks/${actionTarget.id}`, {
-                      method: 'POST',
-                      body: JSON.stringify({}),
+                      method: isSaved ? 'DELETE' : 'POST',
+                      ...(isSaved ? {} : { body: JSON.stringify({}) }),
+                    });
+                    setBookmarkedIds((prev) => {
+                      const next = new Set(prev);
+                      if (isSaved) next.delete(actionTarget.id);
+                      else next.add(actionTarget.id);
+                      return next;
                     });
                     setActionTarget(null);
+                    showToast(isSaved ? 'Bookmark removed' : 'Saved to Bookmarks');
                   }}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
                 >
-                  <Ionicons name="bookmark-outline" size={20} color={colors.text} />
-                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Bookmark</Text>
+                  <Ionicons name={bookmarkedIds.has(actionTarget.id) ? 'bookmark' : 'bookmark-outline'} size={20} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                    {bookmarkedIds.has(actionTarget.id) ? 'Remove Bookmark' : 'Bookmark'}
+                  </Text>
                 </Pressable>
 
-                <Pressable
-                  onPress={() => {
-                    setKnowledgeTarget(actionTarget);
-                    setActionTarget(null);
-                  }}
-                  style={[styles.sheetAction, { borderColor: colors.border }]}
-                >
-                  <Ionicons name="bulb-outline" size={20} color={colors.primary} />
-                  <Text style={{ color: colors.primary, fontSize: 15, fontWeight: '600' }}>Save to Study Library</Text>
-                </Pressable>
+                {(conversation?.type === 'CHANNEL' || Boolean(conversation?.communityId)) ? (
+                  <Pressable
+                    onPress={() => {
+                      setKnowledgeTarget(actionTarget);
+                      setActionTarget(null);
+                    }}
+                    style={[styles.sheetAction, { borderColor: colors.border }]}
+                  >
+                    <Ionicons name="bulb-outline" size={20} color={colors.primary} />
+                    <Text style={{ color: colors.primary, fontSize: 15, fontWeight: '600' }}>Save to Study Library</Text>
+                  </Pressable>
+                ) : null}
 
                 <Pressable onPress={() => void openMessageInfo(actionTarget)} style={[styles.sheetAction, { borderColor: colors.border }]}>
                   <Ionicons name="information-circle-outline" size={20} color={colors.text} />
@@ -848,11 +1468,35 @@ export default function ChatDetailScreen() {
                   </Pressable>
                 )}
 
+                {actionTarget.senderId !== user?.id && (
+                  <Pressable
+                    onPress={() => {
+                      setReportTarget(actionTarget);
+                      setActionTarget(null);
+                    }}
+                    style={[styles.sheetAction, { borderColor: colors.border }]}
+                  >
+                    <Ionicons name="flag-outline" size={20} color={colors.warning} />
+                    <Text style={{ color: colors.warning, fontSize: 15, fontWeight: '600' }}>Report Message</Text>
+                  </Pressable>
+                )}
+
                 <Pressable
-                  onPress={async () => {
-                    await mobileFetch(`/api/v1/conversations/messages/${actionTarget.id}?scope=me`, { method: 'DELETE' });
+                  onPress={() => {
+                    const target = actionTarget;
                     setActionTarget(null);
-                    await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+                    Alert.alert('Delete Message', 'Delete this message for yourself?', [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Delete for Me',
+                        style: 'destructive',
+                        onPress: () => {
+                          void mobileFetch(`/api/v1/conversations/messages/${target.id}?scope=me`, {
+                            method: 'DELETE',
+                          }).then(() => queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] }));
+                        },
+                      },
+                    ]);
                   }}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
                 >
@@ -862,10 +1506,21 @@ export default function ChatDetailScreen() {
 
                 {(actionTarget.senderId === user?.id || isGroupAdmin) && !actionTarget.deletedAt && (
                   <Pressable
-                    onPress={async () => {
-                      await mobileFetch(`/api/v1/conversations/messages/${actionTarget.id}?scope=everyone`, { method: 'DELETE' });
+                    onPress={() => {
+                      const target = actionTarget;
                       setActionTarget(null);
-                      await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
+                      Alert.alert('Delete for Everyone', 'Remove this message for all participants?', [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Delete for Everyone',
+                          style: 'destructive',
+                          onPress: () => {
+                            void mobileFetch(`/api/v1/conversations/messages/${target.id}?scope=everyone`, {
+                              method: 'DELETE',
+                            }).then(() => queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] }));
+                          },
+                        },
+                      ]);
                     }}
                     style={[styles.sheetAction, { borderColor: colors.border }]}
                   >
@@ -873,7 +1528,7 @@ export default function ChatDetailScreen() {
                     <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '600' }}>Delete for Everyone</Text>
                   </Pressable>
                 )}
-              </>
+              </ScrollView>
             )}
           </View>
         </Pressable>
@@ -920,11 +1575,13 @@ export default function ChatDetailScreen() {
         </View>
       </Modal>
 
-      {/* Forward Modal */}
-      <Modal visible={Boolean(forwardTarget)} transparent animationType="slide" onRequestClose={() => setForwardTarget(null)}>
-        <Pressable style={styles.backdrop} onPress={() => setForwardTarget(null)}>
+      {/* Forward Modal (Single & Bulk) */}
+      <Modal visible={forwardTargets.length > 0} transparent animationType="slide" onRequestClose={() => setForwardTargets([])}>
+        <Pressable style={styles.backdrop} onPress={() => setForwardTargets([])}>
           <View style={[styles.sheetCard, { backgroundColor: colors.surface, borderColor: colors.border, maxHeight: '70%' }]}>
-            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18 }}>Forward Message To</Text>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18, marginBottom: 8 }}>
+              Forward {forwardTargets.length > 1 ? `${forwardTargets.length} Messages` : 'Message'} To
+            </Text>
             <ScrollView>
               {(conversationsQuery.data?.conversations ?? []).map((c) => {
                 const label =
@@ -937,13 +1594,21 @@ export default function ChatDetailScreen() {
                   <Pressable
                     key={c.id}
                     onPress={async () => {
-                      if (!forwardTarget) return;
-                      await mobileFetch(`/api/v1/conversations/messages/${forwardTarget.id}/forward`, {
-                        method: 'POST',
-                        body: JSON.stringify({ targetConversationId: c.id }),
-                      });
-                      setForwardTarget(null);
-                      setStatusError(`Forwarded to ${label}.`);
+                      const ids = forwardTargets.map((m) => m.id);
+                      if (ids.length > 1) {
+                        await mobileFetch('/api/v1/conversations/messages/bulk-forward', {
+                          method: 'POST',
+                          body: JSON.stringify({ messageIds: ids, targetConversationId: c.id }),
+                        });
+                      } else if (ids[0]) {
+                        await mobileFetch(`/api/v1/conversations/messages/${ids[0]}/forward`, {
+                          method: 'POST',
+                          body: JSON.stringify({ targetConversationId: c.id }),
+                        });
+                      }
+                      setForwardTargets([]);
+                      setSelectedIds(new Set());
+                      showToast(`Forwarded to ${label}`);
                     }}
                     style={[styles.sheetAction, { borderColor: colors.border }]}
                   >
@@ -990,6 +1655,74 @@ export default function ChatDetailScreen() {
         </Pressable>
       </Modal>
 
+      {/* Thread Replies Modal */}
+      <Modal visible={Boolean(threadRoot)} transparent animationType="slide" onRequestClose={() => setThreadRoot(null)}>
+        <Pressable style={styles.backdrop} onPress={() => setThreadRoot(null)}>
+          <View style={[styles.sheetCard, { backgroundColor: colors.surface, borderColor: colors.border, maxHeight: '75%' }]}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18, marginBottom: 8 }}>Thread</Text>
+            {threadRoot && (
+              <View style={{ padding: 10, borderRadius: 10, backgroundColor: colors.subtle, marginBottom: 8 }}>
+                <Text style={{ fontWeight: '700', color: colors.primary, fontSize: 13 }}>{threadRoot.sender.displayName}</Text>
+                <Text style={{ color: colors.text, fontSize: 14 }}>{threadRoot.body}</Text>
+              </View>
+            )}
+            <ScrollView contentContainerStyle={{ gap: 8 }}>
+              {threadQuery.isLoading ? (
+                <ActivityIndicator color={colors.primary} />
+              ) : (threadQuery.data?.replies ?? []).length === 0 ? (
+                <Text style={{ color: colors.muted, fontSize: 13 }}>No replies in this thread yet.</Text>
+              ) : (
+                (threadQuery.data?.replies ?? []).map((rep) => (
+                  <View key={rep.id} style={{ paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                    <Text style={{ fontWeight: '700', color: colors.text, fontSize: 13 }}>{rep.sender.displayName}</Text>
+                    <Text style={{ color: colors.text, fontSize: 14 }}>{rep.body}</Text>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Report Modal */}
+      <Modal visible={Boolean(reportTarget)} transparent animationType="fade" onRequestClose={() => setReportTarget(null)}>
+        <View style={styles.centerBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18 }}>Report Message</Text>
+            <TextInput
+              value={reportReason}
+              onChangeText={setReportReason}
+              placeholder="Reason..."
+              placeholderTextColor={colors.muted}
+              style={[styles.modalInput, { color: colors.text, borderColor: colors.border }]}
+            />
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+              <Pressable onPress={() => setReportTarget(null)} style={{ padding: 10 }}>
+                <Text style={{ color: colors.muted, fontWeight: '600' }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  if (!reportTarget) return;
+                  await mobileFetch('/api/v1/reports', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      targetType: 'MESSAGE',
+                      targetMessageId: reportTarget.id,
+                      reason: reportReason.trim() || 'Inappropriate content',
+                    }),
+                  });
+                  setReportTarget(null);
+                  showToast('Report submitted');
+                }}
+                style={{ backgroundColor: colors.danger, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 }}
+              >
+                <Text style={{ color: '#FFF', fontWeight: '700' }}>Submit Report</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <SaveKnowledgeSheet
         visible={Boolean(knowledgeTarget)}
         message={knowledgeTarget}
@@ -1000,319 +1733,60 @@ export default function ChatDetailScreen() {
         onClose={() => setKnowledgeTarget(null)}
       />
 
-      {/* Group Info Modal */}
-      <Modal visible={showGroupInfo} animationType="slide" onRequestClose={() => setShowGroupInfo(false)}>
-        <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface }}>
-            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 20 }}>Group Info</Text>
-            <Pressable onPress={() => setShowGroupInfo(false)} style={{ padding: 8 }}>
-              <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 15 }}>Done</Text>
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }}>
-            <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                {conversation?.avatarUrl ? (
-                  <Image
-                    source={{ uri: resolveMobileFileUrl(conversation.avatarUrl) }}
-                    style={{ width: 52, height: 52, borderRadius: 14, backgroundColor: colors.subtle }}
-                  />
-                ) : null}
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18 }}>{conversation?.title}</Text>
-                  {conversation?.description ? (
-                    <Text style={{ color: colors.muted, fontSize: 13 }}>{conversation.description}</Text>
-                  ) : null}
-                </View>
-              </View>
-              {isGroupAdmin && (
-                <View style={{ gap: 8, marginTop: 6 }}>
-                  <Pressable
-                    disabled={groupBusy}
-                    onPress={async () => {
-                      const picked = await DocumentPicker.getDocumentAsync({
-                        type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-                        copyToCacheDirectory: true,
-                      });
-                      if (picked.canceled || !picked.assets?.[0]) return;
-                      const asset = picked.assets[0];
-                      setGroupBusy(true);
-                      try {
-                        const uploaded = await uploadMobileFile({
-                          uri: asset.uri,
-                          fileName: asset.name ?? 'group.jpg',
-                          mimeType: asset.mimeType ?? 'image/jpeg',
-                          sizeBytes: asset.size ?? 1024,
-                        });
-                        await mobileFetch(`/api/v1/conversations/${id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({ avatarUrl: uploaded.url }),
-                        });
-                        await Promise.all([
-                          queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] }),
-                          queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] }),
-                        ]);
-                      } catch (err) {
-                        setStatusError(err instanceof MobileApiError ? err.message : 'Unable to upload group photo');
-                      } finally {
-                        setGroupBusy(false);
-                      }
-                    }}
-                    style={[styles.modalInput, { borderColor: colors.border, justifyContent: 'center', alignItems: 'center' }]}
-                  >
-                    <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>
-                      {conversation?.avatarUrl ? 'Change Group Photo' : 'Upload Group Photo'}
-                    </Text>
-                  </Pressable>
-                  <TextInput
-                    value={groupTitleEdit}
-                    onChangeText={setGroupTitleEdit}
-                    placeholder="Group name"
-                    placeholderTextColor={colors.muted}
-                    style={[styles.modalInput, { color: colors.text, borderColor: colors.border }]}
-                  />
-                  <TextInput
-                    value={groupDescEdit}
-                    onChangeText={setGroupDescEdit}
-                    placeholder="Description (optional)"
-                    placeholderTextColor={colors.muted}
-                    style={[styles.modalInput, { color: colors.text, borderColor: colors.border }]}
-                  />
-                  <Pressable
-                    disabled={groupBusy || !groupTitleEdit.trim()}
-                    onPress={async () => {
-                      setGroupBusy(true);
-                      try {
-                        await mobileFetch(`/api/v1/conversations/${id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({
-                            title: groupTitleEdit.trim(),
-                            description: groupDescEdit.trim() || null,
-                          }),
-                        });
-                        await Promise.all([
-                          queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] }),
-                          queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] }),
-                        ]);
-                      } catch (err) {
-                        setStatusError(err instanceof MobileApiError ? err.message : 'Unable to update group');
-                      } finally {
-                        setGroupBusy(false);
-                      }
-                    }}
-                    style={[styles.sendBtn, { width: '100%', borderRadius: 12, backgroundColor: colors.primary }]}
-                  >
-                    <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 15 }}>Save Group Details</Text>
-                  </Pressable>
-                </View>
-              )}
-            </View>
-
-            {isGroupAdmin && (
-              <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>Add Saved Contacts</Text>
-                <TextInput
-                  value={groupAddSearch}
-                  onChangeText={setGroupAddSearch}
-                  placeholder="Search saved contacts..."
-                  placeholderTextColor={colors.muted}
-                  style={[styles.modalInput, { color: colors.text, borderColor: colors.border }]}
-                />
-                {(groupContactsQuery.data?.contacts ?? [])
-                  .filter(
-                    (c) =>
-                      c.isRegistered &&
-                      c.contactUser &&
-                      !conversation?.participants.some((p) => p.userId === c.contactUser!.id) &&
-                      (!groupAddSearch.trim() ||
-                        c.displayName.toLowerCase().includes(groupAddSearch.trim().toLowerCase())),
-                  )
-                  .slice(0, 8)
-                  .map((c) => (
-                    <Pressable
-                      key={c.id}
-                      onPress={async () => {
-                        try {
-                          await mobileFetch(`/api/v1/conversations/${id}/participants`, {
-                            method: 'POST',
-                            body: JSON.stringify({ userIds: [c.contactUser!.id] }),
-                          });
-                          await Promise.all([
-                            queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] }),
-                            queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] }),
-                          ]);
-                        } catch (err) {
-                          setStatusError(err instanceof MobileApiError ? err.message : 'Unable to add member');
-                        }
-                      }}
-                      style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}
-                    >
-                      <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>{c.displayName}</Text>
-                      <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>+ Add</Text>
-                    </Pressable>
-                  ))}
-              </View>
-            )}
-
-            {isGroupAdmin && (
-              <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>Group Invite Links</Text>
-                  <Pressable
-                    onPress={async () => {
-                      await mobileFetch(`/api/v1/conversations/${id}/invites`, {
-                        method: 'POST',
-                        body: JSON.stringify({}),
-                      });
-                      await queryClient.invalidateQueries({ queryKey: ['mobile-group-invites', id] });
-                    }}
-                    style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: colors.primary }}
-                  >
-                    <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>+ Generate</Text>
-                  </Pressable>
-                </View>
-                {(groupInvitesQuery.data?.invites ?? []).map((inv) => (
-                  <View key={inv.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>{inv.code}</Text>
-                    <View style={{ flexDirection: 'row', gap: 10 }}>
-                      <Pressable onPress={() => void Share.share({ message: `Join my CampusChat group with code: ${inv.code}` })}>
-                        <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>Share</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={async () => {
-                          await mobileFetch(`/api/v1/conversations/${id}/invites/${inv.id}`, { method: 'DELETE' });
-                          await queryClient.invalidateQueries({ queryKey: ['mobile-group-invites', id] });
-                        }}
-                      >
-                        <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Revoke</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>
-                Members ({conversation?.participants.length ?? 0})
-              </Text>
-              {(conversation?.participants ?? []).map((p) => {
-                const isParticipantOwner = conversation?.ownerId === p.userId;
-                return (
-                  <View key={p.userId} style={{ paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 6 }}>
-                    <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
-                      {p.user.displayName} ({isParticipantOwner ? 'OWNER' : p.role})
-                    </Text>
-                    {isGroupAdmin && p.userId !== user?.id && !isParticipantOwner && (
-                      <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
-                        <Pressable
-                          onPress={async () => {
-                            await mobileFetch(`/api/v1/conversations/${id}/participants/${p.userId}`, {
-                              method: 'PATCH',
-                              body: JSON.stringify({ role: p.role === 'ADMIN' ? 'MEMBER' : 'ADMIN' }),
-                            });
-                            await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-                          }}
-                        >
-                          <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12 }}>
-                            {p.role === 'ADMIN' ? 'Demote' : 'Make Admin'}
-                          </Text>
-                        </Pressable>
-                        {isGroupOwner && (
-                          <Pressable
-                            onPress={async () => {
-                              await mobileFetch(`/api/v1/conversations/${id}/transfer-ownership`, {
-                                method: 'POST',
-                                body: JSON.stringify({ newOwnerId: p.userId }),
-                              });
-                              await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-                            }}
-                          >
-                            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Make Owner</Text>
-                          </Pressable>
-                        )}
-                        <Pressable
-                          onPress={async () => {
-                            await mobileFetch(`/api/v1/conversations/${id}/participants/${p.userId}`, {
-                              method: 'DELETE',
-                            });
-                            await queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
-                          }}
-                        >
-                          <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>Remove</Text>
-                        </Pressable>
-                      </View>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-
-            <Pressable
-              onPress={async () => {
-                try {
-                  await mobileFetch(`/api/v1/conversations/${id}/leave`, { method: 'POST', body: JSON.stringify({}) });
-                  setShowGroupInfo(false);
-                  await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-                  router.replace('/(tabs)/chats');
-                } catch (err) {
-                  setStatusError(err instanceof MobileApiError ? err.message : 'Unable to leave group');
-                }
-              }}
-              style={[styles.sendBtn, { width: '100%', borderRadius: 12, borderWidth: 1, borderColor: colors.danger }]}
-            >
-              <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 15 }}>Leave Group</Text>
-            </Pressable>
-            {(isGroupOwner || isGroupAdmin) && (
-              <Pressable
-                onPress={async () => {
-                  try {
-                    await mobileFetch(`/api/v1/conversations/${id}/destroy`, { method: 'DELETE' });
-                    setShowGroupInfo(false);
-                    await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-                    router.replace('/(tabs)/chats');
-                  } catch (err) {
-                    setStatusError(err instanceof MobileApiError ? err.message : 'Unable to delete group');
-                  }
-                }}
-                style={[styles.sendBtn, { width: '100%', borderRadius: 12, backgroundColor: colors.danger }]}
-              >
-                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 15 }}>Delete Group</Text>
-              </Pressable>
-            )}
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
+      {/* Unified Group Info & Contact Info Sheet */}
+      <ConversationInfoSheet
+        visible={showInfoSheet}
+        conversation={conversation}
+        onClose={() => setShowInfoSheet(false)}
+        onOpenSearch={() => setShowSearchBar(true)}
+        onConversationCleared={() => void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] })}
+        onConversationDeleted={() => router.replace('/(tabs)/chats')}
+        onOpenDirectWithUser={async (targetUserId) => {
+          const res = await mobileFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/direct', {
+            method: 'POST',
+            body: JSON.stringify({ targetUserId }),
+          });
+          router.replace({ pathname: '/chat/[id]', params: { id: res.conversation.id } });
+        }}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  bubble: { maxWidth: '84%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
+  bubble: { maxWidth: '84%', borderRadius: 16, paddingHorizontal: 13, paddingVertical: 9 },
   metaRow: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', marginTop: 4 },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderTopWidth: 1,
   },
   composer: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     gap: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 8,
     borderTopWidth: 1,
   },
-  iconBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  input: { flex: 1, borderRadius: 22, paddingHorizontal: 14, minHeight: 48, fontSize: 16 },
-  sendBtn: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 40, height: 42, alignItems: 'center', justifyContent: 'center' },
+  input: {
+    flex: 1,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    minHeight: 42,
+    maxHeight: 112,
+    fontSize: 15,
+  },
+  sendBtn: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   backdrop: { flex: 1, backgroundColor: 'rgba(24,24,27,0.55)', justifyContent: 'flex-end' },
   sheetCard: { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, padding: 16, gap: 4 },
   sheetAction: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, borderBottomWidth: 1 },
   centerBackdrop: { flex: 1, backgroundColor: 'rgba(24,24,27,0.55)', justifyContent: 'center', padding: 20 },
   modalCard: { borderRadius: 18, borderWidth: 1, padding: 18, gap: 10 },
-  modalInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, minHeight: 48, fontSize: 16 },
+  modalInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, minHeight: 46, fontSize: 15 },
 });

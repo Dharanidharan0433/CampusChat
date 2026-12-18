@@ -183,7 +183,12 @@ function putWithProgress(params: {
 
 export async function uploadFileAttachment(
   file: File,
-  options?: { onProgress?: (percent: number) => void; signal?: AbortSignal },
+  options?: {
+    onProgress?: (percent: number) => void;
+    signal?: AbortSignal;
+    durationMs?: number;
+    isVoiceNote?: boolean;
+  },
 ): Promise<AttachmentDTO> {
   if (file.size <= 0) {
     throw new ApiError(400, 'EMPTY_FILE', 'Selected file is empty.');
@@ -219,6 +224,8 @@ export async function uploadFileAttachment(
       fileName: file.name,
       mimeType,
       sizeBytes: file.size,
+      ...(typeof options?.durationMs === 'number' ? { durationMs: Math.round(options.durationMs) } : {}),
+      ...(typeof options?.isVoiceNote === 'boolean' ? { isVoiceNote: options.isVoiceNote } : {}),
     }),
   });
 

@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -16,6 +17,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Contacts from 'expo-contacts';
 import { Ionicons } from '@expo/vector-icons';
 import type { ContactDTO, ContactInviteDTO, ContactRequestDTO, ConversationDTO } from '@mca/shared';
+import { UserAvatar } from '../src/components/BrandHeader';
 import { mobileFetch, MobileApiError } from '../src/lib/api';
 import { useMobileStore } from '../src/stores/useMobileStore';
 
@@ -283,6 +285,12 @@ export default function ContactsScreen() {
           ) : (
             contacts.map((c) => (
               <View key={c.id} style={[styles.row, { borderBottomColor: colors.border }]}>
+                <UserAvatar
+                  name={c.displayName}
+                  uri={c.contactUser?.avatarUrl}
+                  size={40}
+                  online={Boolean(c.contactUser?.isOnline)}
+                />
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>{c.displayName}</Text>
                   <Text style={{ color: colors.muted, fontSize: 13 }}>
@@ -294,25 +302,47 @@ export default function ContactsScreen() {
                     </Text>
                   )}
                 </View>
-                {c.isRegistered && c.contactUser ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {c.isRegistered && c.contactUser ? (
+                    <Pressable
+                      onPress={() => void startChat(c.contactUser!.id, c.displayName)}
+                      style={[styles.smallBtn, { backgroundColor: colors.primary }]}
+                    >
+                      <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>Message</Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() =>
+                        void Share.share({
+                          message: `Hey ${c.displayName}, join me on CampusChat so we can chat and share study notes!`,
+                        })
+                      }
+                      style={[styles.smallBtn, { borderColor: colors.border, borderWidth: 1 }]}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '600', fontSize: 13 }}>Invite</Text>
+                    </Pressable>
+                  )}
                   <Pressable
-                    onPress={() => void startChat(c.contactUser!.id, c.displayName)}
-                    style={[styles.smallBtn, { backgroundColor: colors.primary }]}
+                    onPress={() => {
+                      Alert.alert('Remove Contact', `Delete ${c.displayName} from your contacts?`, [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Remove',
+                          style: 'destructive',
+                          onPress: () => {
+                            void mobileFetch(`/api/v1/contacts/${c.id}`, { method: 'DELETE' }).then(() =>
+                              refreshAll(),
+                            );
+                          },
+                        },
+                      ]);
+                    }}
+                    accessibilityLabel={`Remove ${c.displayName}`}
+                    style={{ padding: 6 }}
                   >
-                    <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>Message</Text>
+                    <Ionicons name="trash-outline" size={18} color={colors.muted} />
                   </Pressable>
-                ) : (
-                  <Pressable
-                    onPress={() =>
-                      void Share.share({
-                        message: `Hey ${c.displayName}, join me on CampusChat so we can chat and share study notes!`,
-                      })
-                    }
-                    style={[styles.smallBtn, { borderColor: colors.border, borderWidth: 1 }]}
-                  >
-                    <Text style={{ color: colors.text, fontWeight: '600', fontSize: 13 }}>Invite</Text>
-                  </Pressable>
-                )}
+                </View>
               </View>
             ))
           )}

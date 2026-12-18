@@ -68,6 +68,113 @@ export function invalidateAuthCacheForUser(userId: string): void {
   }
 }
 
+export async function resolveAuthenticatedAccessToken(token: string): Promise<AuthenticatedUser | null> {
+  let payload;
+  try {
+    payload = verifyAccessToken(token);
+  } catch {
+    return null;
+  }
+
+  const nowMs = Date.now();
+  const cacheEnabled = env.NODE_ENV !== 'test';
+  const cached = cacheEnabled ? sessionAuthCache.get(payload.sessionId) : undefined;
+  if (
+    cached &&
+    cached.user.id === payload.sub &&
+    nowMs - cached.cachedAtMs < AUTH_CACHE_TTL_MS &&
+    cached.sessionExpiresAtMs > nowMs &&
+    !cached.user.isSuspended
+  ) {
+    if (nowMs - cached.lastUsedAtMs > LAST_USED_UPDATE_INTERVAL_MS) {
+      cached.lastUsedAtMs = nowMs;
+      void prisma.session
+        .update({ where: { id: cached.sessionId }, data: { lastUsedAt: new Date(nowMs) } })
+        .catch(() => undefined);
+    }
+    return {
+      id: cached.user.id,
+      email: cached.user.email,
+      phoneNumber: cached.user.phoneNumber,
+      phoneVerifiedAt: cached.user.phoneVerifiedAt,
+      username: cached.user.username,
+      displayName: cached.user.displayName,
+      academicRole: cached.user.academicRole,
+      platformRole: cached.user.platformRole,
+      isVerifiedFaculty: cached.user.isVerifiedFaculty,
+      emailVerifiedAt: cached.user.emailVerifiedAt,
+      sessionId: cached.sessionId,
+    };
+  }
+
+  const [user, session] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: {
+        id: true,
+        email: true,
+        phoneNumber: true,
+        phoneVerifiedAt: true,
+        username: true,
+        displayName: true,
+        academicRole: true,
+        platformRole: true,
+        isVerifiedFaculty: true,
+        emailVerifiedAt: true,
+        isSuspended: true,
+      },
+    }),
+    prisma.session.findUnique({
+      where: { id: payload.sessionId },
+      select: { id: true, revokedAt: true, expiresAt: true, lastUsedAt: true },
+    }),
+  ]);
+
+  if (!user || user.isSuspended) {
+    invalidateAuthCacheForUser(payload.sub);
+    return null;
+  }
+
+  if (!session || session.revokedAt || session.expiresAt < new Date()) {
+    invalidateAuthCacheForSession(payload.sessionId);
+    return null;
+  }
+
+  const lastUsedAtMs = session.lastUsedAt?.getTime() ?? 0;
+  if (!session.lastUsedAt || nowMs - lastUsedAtMs > LAST_USED_UPDATE_INTERVAL_MS) {
+    void prisma.session
+      .update({ where: { id: session.id }, data: { lastUsedAt: new Date(nowMs) } })
+      .catch(() => undefined);
+  }
+
+  if (cacheEnabled) {
+    if (sessionAuthCache.size > 2000) {
+      sessionAuthCache.clear();
+    }
+    sessionAuthCache.set(session.id, {
+      user,
+      sessionId: session.id,
+      sessionExpiresAtMs: session.expiresAt.getTime(),
+      lastUsedAtMs: !session.lastUsedAt || nowMs - lastUsedAtMs > LAST_USED_UPDATE_INTERVAL_MS ? nowMs : lastUsedAtMs,
+      cachedAtMs: nowMs,
+    });
+  }
+
+  return {
+    id: user.id,
+    email: user.email,
+    phoneNumber: user.phoneNumber,
+    phoneVerifiedAt: user.phoneVerifiedAt,
+    username: user.username,
+    displayName: user.displayName,
+    academicRole: user.academicRole,
+    platformRole: user.platformRole,
+    isVerifiedFaculty: user.isVerifiedFaculty,
+    emailVerifiedAt: user.emailVerifiedAt,
+    sessionId: session.id,
+  };
+}
+
 export async function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const cookieToken = req.cookies?.[ACCESS_COOKIE_NAME] as string | undefined;
   const authHeader = req.headers.authorization;

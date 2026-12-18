@@ -101,50 +101,82 @@ conversationsRouter.get('/', async (req, res) => {
     },
   });
 
+  if (participations.length === 0) {
+    res.json({ conversations: [] });
+    return;
+  }
+
   const partMap = new Map(participations.map((p) => [p.conversationId, p]));
+  const convIds = participations.map((p) => p.conversationId);
 
-  const conversations = await prisma.conversation.findMany({
-    where: {
-      id: { in: participations.map((p) => p.conversationId) },
-      type: { in: ['DIRECT', 'GROUP', 'SELF'] },
-    },
-    orderBy: [{ lastMessageAt: 'desc' }, { createdAt: 'desc' }],
-    include: {
-      community: { select: { id: true, name: true } },
-      participants: {
-        include: { user: { select: publicUserSelect } },
+  const [conversations, unreadRows, latestIdRows] = await Promise.all([
+    prisma.conversation.findMany({
+      where: {
+        id: { in: convIds },
+        type: { in: ['DIRECT', 'GROUP', 'SELF'] },
       },
-    },
-  });
-
-  const result = await Promise.all(
-    conversations.map(async (conv) => {
-      const part = partMap.get(conv.id);
-      const [unread, latestMsg] = await Promise.all([
-        computeUnreadCount(
-          conv.id,
-          userId,
-          part?.lastReadAt ?? null,
-          part?.clearedAt ?? null,
-          part?.markedUnread ?? false,
-        ),
-        prisma.message.findFirst({
-          where: {
-            conversationId: conv.id,
-            deletions: { none: { userId } },
-            ...(part?.clearedAt ? { createdAt: { gt: part.clearedAt } } : {}),
-          },
-          orderBy: { createdAt: 'desc' },
-          include: fullMessageInclude,
-        }),
-      ]);
-      return serializeConversation(
-        { ...conv, messages: latestMsg ? [latestMsg] : [] },
-        unread,
-        userId,
-      );
+      orderBy: [{ lastMessageAt: 'desc' }, { createdAt: 'desc' }],
+      include: {
+        community: { select: { id: true, name: true } },
+        participants: {
+          include: { user: { select: publicUserSelect } },
+        },
+      },
     }),
-  );
+    prisma.$queryRaw<Array<{ conversationId: string; cnt: number }>>`
+      SELECT m."conversationId"::text AS "conversationId", COUNT(*)::int AS cnt
+      FROM "Message" m
+      INNER JOIN "ConversationParticipant" cp
+        ON cp."conversationId" = m."conversationId" AND cp."userId" = ${userId}::uuid
+      WHERE m."conversationId" = ANY(${convIds}::uuid[])
+        AND m."senderId" <> ${userId}::uuid
+        AND m."deletedAt" IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM "MessageDeletion" md
+          WHERE md."messageId" = m.id AND md."userId" = ${userId}::uuid
+        )
+        AND (
+          COALESCE(GREATEST(cp."lastReadAt", cp."clearedAt"), cp."lastReadAt", cp."clearedAt") IS NULL
+          OR m."createdAt" > COALESCE(GREATEST(cp."lastReadAt", cp."clearedAt"), cp."lastReadAt", cp."clearedAt")
+        )
+      GROUP BY m."conversationId"
+    `,
+    prisma.$queryRaw<Array<{ id: string; conversationId: string }>>`
+      SELECT DISTINCT ON (m."conversationId") m.id::text AS id, m."conversationId"::text AS "conversationId"
+      FROM "Message" m
+      INNER JOIN "ConversationParticipant" cp
+        ON cp."conversationId" = m."conversationId" AND cp."userId" = ${userId}::uuid
+      WHERE m."conversationId" = ANY(${convIds}::uuid[])
+        AND NOT EXISTS (
+          SELECT 1 FROM "MessageDeletion" md
+          WHERE md."messageId" = m.id AND md."userId" = ${userId}::uuid
+        )
+        AND (cp."clearedAt" IS NULL OR m."createdAt" > cp."clearedAt")
+      ORDER BY m."conversationId", m."createdAt" DESC
+    `,
+  ]);
+
+  const unreadMap = new Map(unreadRows.map((r) => [r.conversationId, r.cnt]));
+  const latestMsgIds = latestIdRows.map((r) => r.id);
+  const latestMsgs = latestMsgIds.length
+    ? await prisma.message.findMany({
+        where: { id: { in: latestMsgIds } },
+        include: fullMessageInclude,
+      })
+    : [];
+  const latestMsgByConv = new Map(latestMsgs.map((m) => [m.conversationId, m]));
+
+  const result = conversations.map((conv) => {
+    const part = partMap.get(conv.id);
+    const unreadRaw = unreadMap.get(conv.id) ?? 0;
+    const unread = unreadRaw === 0 && part?.markedUnread ? 1 : unreadRaw;
+    const latestMsg = latestMsgByConv.get(conv.id);
+    return serializeConversation(
+      { ...conv, messages: latestMsg ? [latestMsg] : [] },
+      unread,
+      userId,
+    );
+  });
 
   result.sort((a, b) => {
     const pinA = a.pinnedAt ? new Date(a.pinnedAt).getTime() : 0;
@@ -480,6 +512,10 @@ conversationsRouter.patch('/:id', async (req, res) => {
       ...(input.isAnnouncementOnly !== undefined
         ? { isAnnouncementOnly: input.isAnnouncementOnly }
         : {}),
+      ...(input.postingPolicy !== undefined ? { postingPolicy: input.postingPolicy } : {}),
+      ...(input.membersCanInvite !== undefined
+        ? { membersCanInvite: input.membersCanInvite }
+        : {}),
     },
     include: conversationInclude,
   });
@@ -620,7 +656,10 @@ conversationsRouter.post('/:id/participants', async (req, res) => {
   if (ctx.conversation.type !== 'GROUP') {
     throw new BadRequestError('Participants can only be added to group conversations');
   }
-  if (ctx.participant?.role !== 'ADMIN') {
+  const canInvite =
+    ctx.participant?.role === 'ADMIN' ||
+    (Boolean(ctx.conversation.membersCanInvite) && Boolean(ctx.participant));
+  if (!canInvite) {
     throw new ForbiddenError('Only group admins can add participants');
   }
 
@@ -732,7 +771,10 @@ conversationsRouter.get('/:id/invites', async (req, res) => {
   if (ctx.conversation.type !== 'GROUP') {
     throw new BadRequestError('Invites are only available for group conversations');
   }
-  if (ctx.participant?.role !== 'ADMIN') {
+  const canManageInvites =
+    ctx.participant?.role === 'ADMIN' ||
+    (Boolean(ctx.conversation.membersCanInvite) && Boolean(ctx.participant));
+  if (!canManageInvites) {
     throw new ForbiddenError('Only group admins can view group invite links');
   }
   const invites = await prisma.groupInvite.findMany({
@@ -749,7 +791,10 @@ conversationsRouter.post('/:id/invites', async (req, res) => {
   if (ctx.conversation.type !== 'GROUP') {
     throw new BadRequestError('Invites are only available for group conversations');
   }
-  if (ctx.participant?.role !== 'ADMIN') {
+  const canCreateInvite =
+    ctx.participant?.role === 'ADMIN' ||
+    (Boolean(ctx.conversation.membersCanInvite) && Boolean(ctx.participant));
+  if (!canCreateInvite) {
     throw new ForbiddenError('Only group admins can create group invite links');
   }
 
@@ -912,28 +957,58 @@ conversationsRouter.get('/:id/messages', async (req, res) => {
 
   const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 100);
   const cursor = req.query.cursor ? String(req.query.cursor) : undefined;
+  const afterRaw = req.query.after ? String(req.query.after) : undefined;
+  const includeConv =
+    req.query.includeConversation === 'true' ||
+    (req.query.includeConversation !== 'false' && !cursor && !afterRaw);
   const clearedAt = ctx.participant?.clearedAt ?? null;
 
-  const messages = await prisma.message.findMany({
-    where: {
-      conversationId: req.params.id,
-      deletions: { none: { userId } },
-      ...(clearedAt ? { createdAt: { gt: clearedAt } } : {}),
-    },
-    orderBy: { createdAt: 'desc' },
-    take: limit + 1,
-    ...(cursor
-      ? {
-          cursor: { id: cursor },
-          skip: 1,
-        }
-      : {}),
-    include: fullMessageInclude,
-  });
+  let afterDate: Date | null = null;
+  if (afterRaw) {
+    const parsed = new Date(afterRaw);
+    if (!Number.isNaN(parsed.getTime())) {
+      afterDate = parsed;
+    }
+  }
+  const effectiveAfter =
+    afterDate && clearedAt
+      ? afterDate > clearedAt
+        ? afterDate
+        : clearedAt
+      : afterDate ?? clearedAt;
 
-  const hasMore = messages.length > limit;
+  const [messages, convRecord] = await Promise.all([
+    prisma.message.findMany({
+      where: {
+        conversationId: req.params.id,
+        deletions: { none: { userId } },
+        ...(effectiveAfter ? { createdAt: { gt: effectiveAfter } } : {}),
+      },
+      orderBy: afterDate ? { createdAt: 'asc' } : { createdAt: 'desc' },
+      take: limit + 1,
+      ...(cursor
+        ? {
+            cursor: { id: cursor },
+            skip: 1,
+          }
+        : {}),
+      include: fullMessageInclude,
+    }),
+    includeConv
+      ? prisma.conversation.findUnique({
+          where: { id: req.params.id },
+          include: {
+            community: { select: { id: true, name: true } },
+            participants: { include: { user: { select: publicUserSelect } } },
+          },
+        })
+      : Promise.resolve(null),
+  ]);
+
+  const hasMore = !afterDate && messages.length > limit;
   const page = hasMore ? messages.slice(0, limit) : messages;
   const nextCursor = hasMore ? page[page.length - 1]!.id : null;
+  const orderedPage = afterDate ? page : [...page].reverse();
 
   if (!cursor) {
     const undelivered = page.filter(
@@ -970,7 +1045,8 @@ conversationsRouter.get('/:id/messages', async (req, res) => {
   }
 
   res.json({
-    messages: page.reverse().map((m) => serializeMessage(m, userId)),
+    ...(convRecord ? { conversation: serializeConversation(convRecord, 0, userId) } : {}),
+    messages: orderedPage.map((m) => serializeMessage(m, userId)),
     nextCursor,
   });
 });
@@ -1006,9 +1082,14 @@ conversationsRouter.get('/:id/shared-media', async (req, res) => {
       deletedAt: null,
       deletions: { none: { userId } },
       ...(clearedAt ? { createdAt: { gt: clearedAt } } : {}),
+      OR: [
+        { attachments: { some: {} } },
+        { body: { contains: 'http://', mode: 'insensitive' } },
+        { body: { contains: 'https://', mode: 'insensitive' } },
+      ],
     },
     orderBy: { createdAt: 'desc' },
-    take: 200,
+    take: 250,
     include: {
       attachments: true,
       sender: { select: { id: true, displayName: true } },
@@ -1021,6 +1102,7 @@ conversationsRouter.get('/:id/shared-media', async (req, res) => {
     senderDisplayName: string;
     createdAt: string;
   }> = [];
+  const audio: typeof media = [];
   const files: typeof media = [];
   const links: Array<{ url: string; messageId: string; senderDisplayName: string; createdAt: string }> = [];
 
@@ -1034,22 +1116,28 @@ conversationsRouter.get('/:id/shared-media', async (req, res) => {
           mimeType: att.mimeType,
           sizeBytes: att.sizeBytes,
           url: att.url,
+          ...(att.durationMs !== undefined ? { durationMs: att.durationMs } : {}),
+          ...(att.isVoiceNote !== undefined ? { isVoiceNote: att.isVoiceNote } : {}),
         },
         messageId: m.id,
         senderDisplayName: m.sender.displayName,
         createdAt: m.createdAt.toISOString(),
       };
-      if (att.mimeType.startsWith('image/')) {
+      if (att.mimeType.startsWith('image/') || att.mimeType.startsWith('video/')) {
         media.push(entry);
+      } else if (att.mimeType.startsWith('audio/')) {
+        audio.push(entry);
       } else {
         files.push(entry);
       }
     }
     const matches = m.body.match(urlRegex);
     if (matches) {
-      for (const url of matches) {
+      for (const rawUrl of matches) {
+        const cleaned = rawUrl.replace(/[.,;:!?)'"\]]+$/, '');
+        if (!cleaned) continue;
         links.push({
-          url,
+          url: cleaned,
           messageId: m.id,
           senderDisplayName: m.sender.displayName,
           createdAt: m.createdAt.toISOString(),
@@ -1058,7 +1146,7 @@ conversationsRouter.get('/:id/shared-media', async (req, res) => {
     }
   }
 
-  res.json({ media, files, links });
+  res.json({ media, audio, files, links });
 });
 
 conversationsRouter.post('/:id/polls', async (req, res) => {
@@ -1204,13 +1292,21 @@ conversationsRouter.post('/:id/read', async (req, res) => {
 
   if (unreadMessages.length > 0) {
     const messageIds = unreadMessages.map((m) => m.id);
-    for (const msgId of messageIds) {
-      await prisma.messageReceipt.upsert({
-        where: { messageId_userId: { messageId: msgId, userId } },
-        create: { messageId: msgId, userId, deliveredAt: now, readAt: now },
-        update: { readAt: now },
-      });
-    }
+    await Promise.all([
+      prisma.messageReceipt.createMany({
+        data: messageIds.map((messageId) => ({
+          messageId,
+          userId,
+          deliveredAt: now,
+          readAt: now,
+        })),
+        skipDuplicates: true,
+      }),
+      prisma.messageReceipt.updateMany({
+        where: { messageId: { in: messageIds }, userId, readAt: null },
+        data: { readAt: now },
+      }),
+    ]);
 
     const io = getSocketServer();
     if (io) {

@@ -51,15 +51,30 @@ safetyRouter.post('/blocks/:targetUserId', async (req, res) => {
   if (dm && io) {
     io.in(`user:${targetUserId}`).socketsLeave(`conv:${dm.id}`);
     io.in(`user:${req.user!.id}`).socketsLeave(`conv:${dm.id}`);
+    io.to(`user:${req.user!.id}`).emit('conversation:updated', { conversationId: dm.id });
+    io.to(`user:${targetUserId}`).emit('conversation:updated', { conversationId: dm.id });
   }
 
   res.status(201).json({ ok: true });
 });
 
 safetyRouter.delete('/blocks/:targetUserId', async (req, res) => {
+  const targetUserId = req.params.targetUserId;
   await prisma.userBlock.deleteMany({
-    where: { blockerId: req.user!.id, blockedId: req.params.targetUserId },
+    where: { blockerId: req.user!.id, blockedId: targetUserId },
   });
+  const [a, b] = [req.user!.id, targetUserId].sort();
+  const dm = await prisma.conversation.findUnique({
+    where: { directKey: `${a}:${b}` },
+    select: { id: true },
+  });
+  const io = getSocketServer();
+  if (dm && io) {
+    io.in(`user:${req.user!.id}`).socketsJoin(`conv:${dm.id}`);
+    io.in(`user:${targetUserId}`).socketsJoin(`conv:${dm.id}`);
+    io.to(`user:${req.user!.id}`).emit('conversation:updated', { conversationId: dm.id });
+    io.to(`user:${targetUserId}`).emit('conversation:updated', { conversationId: dm.id });
+  }
   res.json({ ok: true });
 });
 

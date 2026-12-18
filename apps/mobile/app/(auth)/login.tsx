@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Link, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import type { PublicUserDTO } from '@mca/shared';
+import { CampusChatBrandMark } from '../../src/components/BrandHeader';
 import { mobileFetch, MobileApiError } from '../../src/lib/api';
 import { setAuthTokens } from '../../src/lib/authStorage';
 import { registerForCampusPushNotifications } from '../../src/lib/notifications';
@@ -147,9 +148,14 @@ export default function LoginScreen() {
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
           <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[styles.brand, { color: colors.text }]}>CampusChat</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+              <CampusChatBrandMark size={38} />
+              <View>
+                <Text style={[styles.brand, { color: colors.text }]}>CampusChat</Text>
+                <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '600' }}>Connect. Collaborate. Learn.</Text>
+              </View>
+            </View>
             <Text style={[styles.heading, { color: colors.text }]}>Sign In</Text>
-            <Text style={[styles.tagline, { color: colors.muted }]}>Chat together. Study better.</Text>
 
             {error && (
               <View style={[styles.errBox, { borderColor: colors.danger }]}>

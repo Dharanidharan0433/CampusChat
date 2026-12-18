@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as SQLite from 'expo-sqlite';
-import type { ConversationDTO, MessageDTO, StudyResourceDTO } from '@mca/shared';
+import type { ConversationDTO, MessageDTO, PublicUserDTO, StudyResourceDTO } from '@mca/shared';
 import { resolveMobileFileUrl, rotateMobileTokens } from './api';
 import { getAccessToken } from './authStorage';
 
@@ -49,13 +49,36 @@ let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 const inFlightDownloads = new Map<string, InFlightDownload>();
 const failedErrors = new Map<string, string>();
 const listeners = new Set<() => void>();
+const attachmentListeners = new Map<string, Set<() => void>>();
 
-function emitOfflineChange() {
+function emitOfflineChange(specificId?: string) {
+  if (specificId) {
+    const idListeners = attachmentListeners.get(specificId);
+    if (idListeners) {
+      for (const listener of idListeners) {
+        try {
+          listener();
+        } catch {
+          // Ignore subscriber errors
+        }
+      }
+    }
+    return;
+  }
   for (const listener of listeners) {
     try {
       listener();
     } catch {
       // Ignore subscriber errors
+    }
+  }
+  for (const idListeners of attachmentListeners.values()) {
+    for (const listener of idListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors
+      }
     }
   }
 }
@@ -64,6 +87,19 @@ export function subscribeOfflineDb(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+export function subscribeAttachmentState(id: string, listener: () => void): () => void {
+  let set = attachmentListeners.get(id);
+  if (!set) {
+    set = new Set();
+    attachmentListeners.set(id, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) attachmentListeners.delete(id);
   };
 }
 
@@ -112,6 +148,36 @@ function sanitizeExt(filename: string): string {
   const raw = filename.split('.').pop()?.toLowerCase() ?? 'bin';
   const safe = raw.replace(/[^a-z0-9]/g, '').slice(0, 10);
   return safe || 'bin';
+}
+
+export async function saveCachedUser(user: PublicUserDTO | null): Promise<void> {
+  const db = await getDb();
+  if (!user) {
+    await db.runAsync('DELETE FROM kv_cache WHERE cache_key = ?', ['cached_user']);
+    return;
+  }
+  await db.runAsync(
+    'INSERT OR REPLACE INTO kv_cache (cache_key, json_value, updated_at) VALUES (?, ?, ?)',
+    ['cached_user', JSON.stringify(user), new Date().toISOString()],
+  );
+}
+
+export async function loadCachedUser(): Promise<PublicUserDTO | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ json_value: string }>(
+    'SELECT json_value FROM kv_cache WHERE cache_key = ?',
+    ['cached_user'],
+  );
+  if (!row) return null;
+  return JSON.parse(row.json_value) as PublicUserDTO;
+}
+
+export async function clearConversationCache(conversationId: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM kv_cache WHERE cache_key = ? OR cache_key = ?', [
+    `messages:${conversationId}`,
+    `draft:${conversationId}`,
+  ]);
 }
 
 export async function saveCachedConversations(conversations: ConversationDTO[]): Promise<void> {
@@ -265,7 +331,7 @@ export async function downloadFileToOffline(params: {
             );
             flight.progress = pct;
             params.onProgress?.(pct);
-            emitOfflineChange();
+            emitOfflineChange(params.id);
           }
         },
       );
@@ -347,7 +413,7 @@ export async function downloadFileToOffline(params: {
     if (!flight.cancelled) {
       failedErrors.set(params.id, err instanceof Error ? err.message : 'Download failed');
     }
-    emitOfflineChange();
+    emitOfflineChange(params.id);
     throw err;
   }
 }
@@ -488,7 +554,7 @@ export function useMobileAttachmentState(id: string | null | undefined): MobileA
     };
 
     void sync();
-    const unsub = subscribeOfflineDb(() => {
+    const unsub = subscribeAttachmentState(id, () => {
       void sync();
     });
     return () => {

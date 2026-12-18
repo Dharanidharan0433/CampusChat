@@ -147,15 +147,64 @@ export async function reconcileContactsForOwner(ownerId: string): Promise<void> 
   });
   if (unlinked.length === 0) return;
 
+  const phones = Array.from(
+    new Set(unlinked.map((r) => normalizePhoneE164(r.phoneNumber)).filter((v): v is string => Boolean(v))),
+  );
+  const emails = Array.from(
+    new Set(unlinked.map((r) => normalizeEmailLower(r.email)).filter((v): v is string => Boolean(v))),
+  );
+  if (phones.length === 0 && emails.length === 0) return;
+
+  const [phoneMatches, emailMatches, blocks] = await Promise.all([
+    phones.length > 0
+      ? prisma.user.findMany({
+          where: {
+            phoneNumber: { in: phones },
+            phoneVerifiedAt: { not: null },
+            phoneDiscoverable: true,
+            isSuspended: false,
+            id: { not: ownerId },
+          },
+          select: { id: true, phoneNumber: true },
+        })
+      : Promise.resolve([]),
+    emails.length > 0
+      ? prisma.user.findMany({
+          where: {
+            email: { in: emails },
+            emailVerifiedAt: { not: null },
+            isSuspended: false,
+            id: { not: ownerId },
+          },
+          select: { id: true, email: true },
+        })
+      : Promise.resolve([]),
+    prisma.userBlock.findMany({
+      where: { OR: [{ blockerId: ownerId }, { blockedId: ownerId }] },
+      select: { blockerId: true, blockedId: true },
+    }),
+  ]);
+
+  const blockedSet = new Set<string>();
+  for (const b of blocks) {
+    blockedSet.add(b.blockerId);
+    blockedSet.add(b.blockedId);
+  }
+  const byPhone = new Map(
+    phoneMatches.filter((u) => u.phoneNumber && !blockedSet.has(u.id)).map((u) => [u.phoneNumber!, u.id]),
+  );
+  const byEmail = new Map(
+    emailMatches.filter((u) => u.email && !blockedSet.has(u.id)).map((u) => [u.email!.toLowerCase(), u.id]),
+  );
+
   for (const row of unlinked) {
-    const matched = await findEligibleMatchedUser(ownerId, {
-      phoneNumber: row.phoneNumber,
-      email: row.email,
-    });
-    if (!matched) continue;
+    const phone = normalizePhoneE164(row.phoneNumber);
+    const email = normalizeEmailLower(row.email);
+    const matchedId = (phone ? byPhone.get(phone) : undefined) ?? (email ? byEmail.get(email) : undefined);
+    if (!matchedId) continue;
 
     const existingLinked = await prisma.contact.findUnique({
-      where: { ownerId_contactUserId: { ownerId, contactUserId: matched.id } },
+      where: { ownerId_contactUserId: { ownerId, contactUserId: matchedId } },
     });
     if (existingLinked && existingLinked.id !== row.id) {
       await prisma.contact.delete({ where: { id: row.id } });
@@ -169,7 +218,7 @@ export async function reconcileContactsForOwner(ownerId: string): Promise<void> 
     } else {
       await prisma.contact.update({
         where: { id: row.id },
-        data: { contactUserId: matched.id },
+        data: { contactUserId: matchedId },
       });
     }
   }

@@ -279,7 +279,22 @@ export function AppShell({ children }: { children: ReactNode }) {
       setUserPresence(payload.userId, payload.status === 'ONLINE');
     };
 
-    const onNotification = () => {
+    const onNotification = (payload: { notification: NotificationDTO }) => {
+      queryClient.setQueryData<{ notifications: NotificationDTO[]; unreadCount: number }>(
+        ['notifications'],
+        (prev) => {
+          if (!prev) {
+            return { notifications: [payload.notification], unreadCount: 1 };
+          }
+          if (prev.notifications.some((n) => n.id === payload.notification.id)) {
+            return prev;
+          }
+          return {
+            notifications: [payload.notification, ...prev.notifications],
+            unreadCount: prev.unreadCount + 1,
+          };
+        },
+      );
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
     };
 

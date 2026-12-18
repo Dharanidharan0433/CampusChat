@@ -185,6 +185,8 @@ export function serializeAttachment(att: Attachment): AttachmentDTO {
     mimeType: att.mimeType,
     sizeBytes: att.sizeBytes,
     url: att.url,
+    ...(att.durationMs !== undefined ? { durationMs: att.durationMs } : {}),
+    ...(att.isVoiceNote !== undefined ? { isVoiceNote: att.isVoiceNote } : {}),
   };
 }
 
@@ -316,6 +318,9 @@ export function serializeConversation(
     communityName: conv.community?.name ?? null,
     isPrivate: conv.isPrivate,
     isAnnouncementOnly: conv.isAnnouncementOnly,
+    postingPolicy:
+      conv.postingPolicy === 'ADMINS_ONLY' ? ('ADMINS_ONLY' as const) : ('ALL_MEMBERS' as const),
+    membersCanInvite: Boolean(conv.membersCanInvite),
     notificationsMuted: myPart?.notificationsMuted ?? false,
     mutedUntil: myPart?.mutedUntil ? myPart.mutedUntil.toISOString() : null,
     pinnedAt: myPart?.pinnedAt ? myPart.pinnedAt.toISOString() : null,

@@ -149,6 +149,8 @@ export async function uploadMobileFile(params: {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  durationMs?: number;
+  isVoiceNote?: boolean;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
 }): Promise<AttachmentDTO> {
@@ -168,7 +170,7 @@ export async function uploadMobileFile(params: {
     !ALLOWED_UPLOAD_MIME_TYPES.includes(mimeType as (typeof ALLOWED_UPLOAD_MIME_TYPES)[number])
   ) {
     throw new MobileApiError(
-      'Unsupported file format. Supported: PDF, PNG, JPG, WEBP, GIF, DOCX, PPTX, XLSX, TXT, CSV, ZIP.',
+      'Unsupported file format. Supported: images, PDF, audio (MP3/OGG/WAV/M4A), video (MP4/MOV/WEBM), DOCX, PPTX, XLSX, TXT, CSV, ZIP.',
       400,
       'UNSUPPORTED_FILE_TYPE',
     );
@@ -186,6 +188,8 @@ export async function uploadMobileFile(params: {
       fileName: params.fileName,
       mimeType,
       sizeBytes: params.sizeBytes,
+      ...(typeof params.durationMs === 'number' ? { durationMs: Math.round(params.durationMs) } : {}),
+      ...(typeof params.isVoiceNote === 'boolean' ? { isVoiceNote: params.isVoiceNote } : {}),
     }),
   });
 

@@ -416,6 +416,18 @@ communitiesRouter.post('/join-by-code', async (req, res) => {
       body: `${req.user!.displayName} requested to join via invite link.`,
       linkUrl: `/subjects/${community.id}`,
     });
+  } else {
+    const publicChannels = await prisma.conversation.findMany({
+      where: { communityId: community.id, isPrivate: false },
+      select: { id: true },
+    });
+    const io = getSocketServer();
+    if (io) {
+      for (const ch of publicChannels) {
+        io.in(`user:${userId}`).socketsJoin(`conv:${ch.id}`);
+        io.to(`user:${userId}`).emit('conversation:updated', { conversationId: ch.id });
+      }
+    }
   }
 
   const full = await prisma.community.findUniqueOrThrow({
@@ -502,6 +514,18 @@ communitiesRouter.post('/:id/join', async (req, res) => {
       body: `${req.user!.displayName} requested enrollment access.`,
       linkUrl: `/subjects/${community.id}`,
     });
+  } else {
+    const publicChannels = await prisma.conversation.findMany({
+      where: { communityId: community.id, isPrivate: false },
+      select: { id: true },
+    });
+    const io = getSocketServer();
+    if (io) {
+      for (const ch of publicChannels) {
+        io.in(`user:${userId}`).socketsJoin(`conv:${ch.id}`);
+        io.to(`user:${userId}`).emit('conversation:updated', { conversationId: ch.id });
+      }
+    }
   }
 
   const full = await prisma.community.findUniqueOrThrow({
@@ -1077,6 +1101,17 @@ communitiesRouter.patch('/:id/members/:targetUserId/enrollment', async (req, res
       }
     }
   } else if (status === 'ACTIVE') {
+    const publicChannels = await prisma.conversation.findMany({
+      where: { communityId: req.params.id, isPrivate: false },
+      select: { id: true },
+    });
+    const io = getSocketServer();
+    if (io) {
+      for (const ch of publicChannels) {
+        io.in(`user:${req.params.targetUserId}`).socketsJoin(`conv:${ch.id}`);
+        io.to(`user:${req.params.targetUserId}`).emit('conversation:updated', { conversationId: ch.id });
+      }
+    }
     await dispatchNotifications({
       recipientIds: [req.params.targetUserId],
       excludeUserId: req.user!.id,
@@ -1216,6 +1251,23 @@ communitiesRouter.post('/:id/channels', async (req, res) => {
     include: channelInclude,
   });
 
+  const io = getSocketServer();
+  if (io) {
+    if (!input.isPrivate) {
+      const members = await prisma.communityMember.findMany({
+        where: { communityId: req.params.id, status: 'ACTIVE' },
+        select: { userId: true },
+      });
+      for (const m of members) {
+        io.in(`user:${m.userId}`).socketsJoin(`conv:${channel.id}`);
+        io.to(`user:${m.userId}`).emit('conversation:updated', { conversationId: channel.id });
+      }
+    } else {
+      io.in(`user:${userId}`).socketsJoin(`conv:${channel.id}`);
+      io.to(`user:${userId}`).emit('conversation:updated', { conversationId: channel.id });
+    }
+  }
+
   res.status(201).json({ channel: serializeConversation(channel, 0, userId) });
 });
 
@@ -1230,6 +1282,12 @@ communitiesRouter.delete('/:id/channels/:channelId', async (req, res) => {
     },
   });
   if (deleted.count === 0) throw new NotFoundError('Channel not found');
+
+  const io = getSocketServer();
+  if (io) {
+    io.to(`conv:${req.params.channelId}`).emit('conversation:updated', { conversationId: req.params.channelId });
+    io.in(`conv:${req.params.channelId}`).socketsLeave(`conv:${req.params.channelId}`);
+  }
 
   res.json({ ok: true });
 });

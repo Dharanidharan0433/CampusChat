@@ -52,6 +52,7 @@ export function createApp() {
           scriptSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          mediaSrc: ["'self'", 'blob:', 'data:', 'https:'],
           connectSrc: ["'self'", 'ws:', 'wss:', 'blob:', ...allowedOrigins, ...s3ConnectOrigins],
           fontSrc: ["'self'", 'data:'],
           objectSrc: ["'none'"],

@@ -50,6 +50,10 @@ export function attachSocketServer(httpServer: HttpServer) {
       },
       pingTimeout: 20000,
       pingInterval: 25000,
+      connectionStateRecovery: {
+        maxDisconnectionDuration: 120_000,
+        skipMiddlewares: false,
+      },
     },
   );
 
@@ -183,6 +187,7 @@ export function attachSocketServer(httpServer: HttpServer) {
           body: payload.body,
           attachmentIds: payload.attachmentIds ?? [],
           replyToId: payload.replyToId ?? null,
+          clientTempId: payload.clientTempId,
         });
 
         const message = await createPersistedMessage({
@@ -191,7 +196,7 @@ export function attachSocketServer(httpServer: HttpServer) {
           body: parsed.body,
           attachmentIds: parsed.attachmentIds,
           replyToId: parsed.replyToId,
-          clientTempId: payload.clientTempId,
+          clientTempId: parsed.clientTempId,
         });
 
         cb?.({ ok: true, data: { message, clientTempId: payload.clientTempId } });
@@ -235,15 +240,15 @@ export function attachSocketServer(httpServer: HttpServer) {
       try {
         await assertConversationAccess(userId, conversationId);
         const now = new Date();
-        await Promise.all(
-          messageIds.slice(0, 50).map((messageId) =>
-            prisma.messageReceipt.upsert({
-              where: { messageId_userId: { messageId, userId } },
-              create: { messageId, userId, deliveredAt: now },
-              update: { deliveredAt: now },
-            }),
-          ),
-        );
+        const cappedIds = messageIds.slice(0, 50);
+        await prisma.messageReceipt.createMany({
+          data: cappedIds.map((messageId) => ({
+            messageId,
+            userId,
+            deliveredAt: now,
+          })),
+          skipDuplicates: true,
+        });
         socket.to(`conv:${conversationId}`).emit('receipt:update', {
           conversationId,
           userId,
@@ -294,15 +299,21 @@ export function attachSocketServer(httpServer: HttpServer) {
 
         if (unread.length > 0) {
           const messageIds = unread.map((m) => m.id);
-          await Promise.all(
-            messageIds.map((messageId) =>
-              prisma.messageReceipt.upsert({
-                where: { messageId_userId: { messageId, userId } },
-                create: { messageId, userId, deliveredAt: now, readAt: now },
-                update: { readAt: now },
-              }),
-            ),
-          );
+          await Promise.all([
+            prisma.messageReceipt.createMany({
+              data: messageIds.map((messageId) => ({
+                messageId,
+                userId,
+                deliveredAt: now,
+                readAt: now,
+              })),
+              skipDuplicates: true,
+            }),
+            prisma.messageReceipt.updateMany({
+              where: { messageId: { in: messageIds }, userId, readAt: null },
+              data: { readAt: now },
+            }),
+          ]);
           io.to(`conv:${conversationId}`).emit('receipt:update', {
             conversationId,
             userId,

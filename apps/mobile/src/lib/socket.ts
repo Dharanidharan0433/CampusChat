@@ -1,52 +1,54 @@
 import { io, type Socket } from 'socket.io-client';
 import type { ClientToServerEvents, ServerToClientEvents } from '@mca/shared';
-import { API_URL, rotateMobileTokens } from './api';
-import { getAccessToken } from './authStorage';
+import { API_URL } from './api';
+import { getAccessToken, getCachedAccessTokenSync } from './authStorage';
 
-let socketInstance: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
-let connectedUserId: string | null = null;
+export type MobileSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
-export async function connectMobileSocket(
-  userId?: string,
-): Promise<Socket<ServerToClientEvents, ClientToServerEvents> | null> {
-  if (socketInstance && userId && connectedUserId && connectedUserId !== userId) {
-    socketInstance.disconnect();
-    socketInstance = null;
-    connectedUserId = null;
-  }
+let socket: MobileSocket | null = null;
+let socketUserId: string | null = null;
 
-  if (socketInstance?.connected) return socketInstance;
-
-  let token = await getAccessToken();
-  if (!token) {
-    token = await rotateMobileTokens();
-  }
+export async function connectMobileSocket(userId?: string | null): Promise<MobileSocket | null> {
+  const token = await getAccessToken();
   if (!token) return null;
 
-  if (userId) connectedUserId = userId;
-
-  if (!socketInstance) {
-    socketInstance = io(API_URL, {
-      auth: { token },
-      transports: ['websocket', 'polling'],
-      autoConnect: true,
-    });
-  } else {
-    socketInstance.auth = { token };
-    socketInstance.connect();
+  if (socket) {
+    if (userId && socketUserId && userId !== socketUserId) {
+      socket.disconnect();
+      socket = null;
+    } else {
+      if (!socket.connected) socket.connect();
+      return socket;
+    }
   }
 
-  return socketInstance;
+  socketUserId = userId ?? null;
+  socket = io(API_URL, {
+    // Dynamic auth callback ensures every reconnect sends the latest rotated Bearer token
+    auth: (cb) => {
+      const syncToken = getCachedAccessTokenSync();
+      if (syncToken) {
+        cb({ token: syncToken });
+        return;
+      }
+      void getAccessToken().then((t) => cb({ token: t ?? '' }));
+    },
+    transports: ['websocket', 'polling'],
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 800,
+    reconnectionDelayMax: 6000,
+  });
+
+  return socket;
 }
 
-export function getMobileSocket(): Socket<ServerToClientEvents, ClientToServerEvents> | null {
-  return socketInstance;
+export function getMobileSocket(): MobileSocket | null {
+  return socket;
 }
 
 export function disconnectMobileSocket(): void {
-  if (socketInstance) {
-    socketInstance.disconnect();
-    socketInstance = null;
-  }
-  connectedUserId = null;
+  socket?.disconnect();
+  socket = null;
+  socketUserId = null;
 }

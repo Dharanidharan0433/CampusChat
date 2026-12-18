@@ -726,6 +726,7 @@ authRouter.post('/phone/link', requireAuth, otpLimiter, async (req, res) => {
     },
   });
 
+  invalidateAuthCacheForUser(updated.id);
   await reconcileContactsForTargetUser(updated.id);
 
   res.json({ user: serializeUser(updated, true) });
@@ -759,6 +760,7 @@ authRouter.post('/phone/recover', otpLimiter, async (req, res) => {
   ]);
 
   clearAuthCookies(res);
+  invalidateAuthCacheForUser(user.id);
   getSocketServer()?.in(`user:${user.id}`).disconnectSockets(true);
   res.json({ ok: true });
 });
@@ -796,6 +798,7 @@ authRouter.post('/refresh', async (req, res) => {
         where: { familyId: existingSession.familyId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      invalidateAuthCacheForUser(existingSession.userId);
     }
     clearAuthCookies(res);
     throw new UnauthorizedError('Session invalidated due to token reuse or revocation', 'SESSION_REVOKED');
@@ -856,6 +859,7 @@ authRouter.post('/refresh', async (req, res) => {
       data: { revokedAt: new Date(), replacedById: newSessionId },
     }),
   ]);
+  invalidateAuthCacheForSession(existingSession.id);
 
   const accessToken = signAccessToken({
     sub: existingSession.userId,
@@ -1030,6 +1034,7 @@ authRouter.post('/email/verify-otp', authLimiter, async (req, res) => {
     data: { emailVerifiedAt: user.emailVerifiedAt ?? new Date() },
   });
 
+  invalidateAuthCacheForUser(verifiedUser.id);
   await reconcileContactsForTargetUser(verifiedUser.id);
 
   const { csrfToken, accessToken, refreshToken } = await issueSessionTokens(res, verifiedUser, req);
@@ -1160,6 +1165,7 @@ authRouter.post('/email/change/confirm', requireAuth, authLimiter, async (req, r
   });
 
   invalidateAuthCacheForUser(updated.id);
+  invalidateAuthCacheForUser(updated.id);
   await reconcileContactsForTargetUser(updated.id);
 
   res.json({ ok: true, user: serializeUser(updated, true) });
@@ -1200,6 +1206,7 @@ authRouter.post('/credentials/set', requireAuth, authLimiter, async (req, res) =
       ...(input.email && !currentUser.email ? { email: input.email, emailVerifiedAt: null } : {}),
     },
   });
+  invalidateAuthCacheForUser(updated.id);
 
   let otpExpiresAt: string | undefined;
   if (input.email && !currentUser.email) {
@@ -1235,6 +1242,7 @@ authRouter.post('/verify-email', async (req, res) => {
     prisma.user.update({ where: { id: record.userId }, data: { emailVerifiedAt: new Date() } }),
   ]);
 
+  invalidateAuthCacheForUser(record.userId);
   await reconcileContactsForTargetUser(record.userId);
 
   res.json({ ok: true });

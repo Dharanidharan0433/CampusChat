@@ -8,20 +8,47 @@ export interface StoredTokens {
   refreshToken: string;
 }
 
+let cachedAccessToken: string | null = null;
+let cachedRefreshToken: string | null = null;
+let accessLoaded = false;
+let refreshLoaded = false;
+
+export function getCachedAccessTokenSync(): string | null {
+  return cachedAccessToken;
+}
+
 export async function getAccessToken(): Promise<string | null> {
-  return SecureStore.getItemAsync(ACCESS_TOKEN_KEY);
+  if (accessLoaded) return cachedAccessToken;
+  cachedAccessToken = await SecureStore.getItemAsync(ACCESS_TOKEN_KEY);
+  accessLoaded = true;
+  return cachedAccessToken;
 }
 
 export async function getRefreshToken(): Promise<string | null> {
-  return SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
+  if (refreshLoaded) return cachedRefreshToken;
+  cachedRefreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
+  refreshLoaded = true;
+  return cachedRefreshToken;
 }
 
 export async function setAuthTokens(tokens: StoredTokens): Promise<void> {
-  await SecureStore.setItemAsync(ACCESS_TOKEN_KEY, tokens.accessToken);
-  await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, tokens.refreshToken);
+  cachedAccessToken = tokens.accessToken;
+  cachedRefreshToken = tokens.refreshToken;
+  accessLoaded = true;
+  refreshLoaded = true;
+  await Promise.all([
+    SecureStore.setItemAsync(ACCESS_TOKEN_KEY, tokens.accessToken),
+    SecureStore.setItemAsync(REFRESH_TOKEN_KEY, tokens.refreshToken),
+  ]);
 }
 
 export async function clearAuthTokens(): Promise<void> {
-  await SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY);
-  await SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY);
+  cachedAccessToken = null;
+  cachedRefreshToken = null;
+  accessLoaded = true;
+  refreshLoaded = true;
+  await Promise.all([
+    SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY).catch(() => undefined),
+    SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY).catch(() => undefined),
+  ]);
 }

@@ -455,6 +455,16 @@ export const ALLOWED_UPLOAD_MIME_TYPES = [
   'image/png',
   'image/webp',
   'image/gif',
+  'audio/webm',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/aac',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/wav',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
   'application/pdf',
   'text/plain',
   'text/csv',
@@ -475,6 +485,15 @@ const EXTENSION_MIME_MAP: Record<string, (typeof ALLOWED_UPLOAD_MIME_TYPES)[numb
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.webm': 'video/webm',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.log': 'text/plain',
@@ -493,7 +512,9 @@ export function resolveUploadMimeType(
   fileName: string,
   reportedMimeType?: string | null,
 ): string | null {
-  const normalized = (reportedMimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  let normalized = (reportedMimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (normalized === 'audio/x-m4a') normalized = 'audio/m4a';
+  if (normalized === 'audio/mp3') normalized = 'audio/mpeg';
   if (
     normalized &&
     normalized !== 'application/octet-stream' &&
@@ -812,6 +833,8 @@ export const UpdateConversationSchema = z.object({
   description: z.string().trim().max(400).nullable().optional(),
   avatarUrl: z.string().trim().max(500).nullable().optional(),
   isAnnouncementOnly: z.boolean().optional(),
+  postingPolicy: z.enum(['ALL_MEMBERS', 'ADMINS_ONLY']).optional(),
+  membersCanInvite: z.boolean().optional(),
 });
 
 export const UpdateConversationPreferencesSchema = z.object({
@@ -1233,6 +1256,8 @@ export const PresignUploadSchema = z.object({
   fileName: z.string().trim().min(1).max(200),
   mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
   sizeBytes: z.number().int().positive().max(MAX_UPLOAD_BYTES),
+  durationMs: z.number().int().min(0).max(3_600_000).nullable().optional(),
+  isVoiceNote: z.boolean().optional(),
 });
 
 export const CreateReportSchema = z.object({
@@ -1304,6 +1329,8 @@ export interface AttachmentDTO {
   mimeType: string;
   sizeBytes: number;
   url: string;
+  durationMs?: number | null;
+  isVoiceNote?: boolean;
 }
 
 export interface MessageReceiptSummary {
@@ -1362,6 +1389,8 @@ export interface ConversationDTO {
   communityName?: string | null;
   isPrivate: boolean;
   isAnnouncementOnly: boolean;
+  postingPolicy?: 'ALL_MEMBERS' | 'ADMINS_ONLY';
+  membersCanInvite?: boolean;
   notificationsMuted: boolean;
   mutedUntil?: string | null;
   pinnedAt?: string | null;

@@ -1,154 +1,222 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { PublicUserDTO } from '@mca/shared';
-import { mobileFetch, MobileApiError } from '../src/lib/api';
-import { getAccessToken, getRefreshToken } from '../src/lib/authStorage';
-import { registerForCampusPushNotifications } from '../src/lib/notifications';
-import { ensureAccountCacheIsolation, listOutboundMessages, removeOutboundMessage } from '../src/lib/offlineDb';
+import { Stack, useRouter } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { StatusBar } from 'expo-status-bar';
+import { ActivityIndicator, Appearance, AppState, View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import type { ConversationDTO, MessageDTO } from '@mca/shared';
+import {
+  registerForCampusPushNotifications,
+  subscribeNotificationResponses,
+} from '../src/lib/notifications';
 import { connectMobileSocket, disconnectMobileSocket } from '../src/lib/socket';
 import { useMobileStore } from '../src/stores/useMobileStore';
+
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 15_000,
+      staleTime: 25_000,
+      gcTime: 5 * 60_000,
       retry: 1,
     },
   },
 });
 
-async function flushQueuedOutboundMessages() {
-  const queued = await listOutboundMessages().catch(() => []);
-  for (const item of queued) {
-    try {
-      await mobileFetch(`/api/v1/conversations/${item.conversationId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({
-          body: item.body,
-          attachmentIds: item.attachmentIds,
-          replyToId: item.replyToId,
-          clientTempId: item.clientTempId,
-        }),
-      });
-      await removeOutboundMessage(item.clientTempId);
-      void queryClient.invalidateQueries({ queryKey: ['mobile-messages', item.conversationId] });
-      void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-    } catch {
-      // Retain remaining queued items until connectivity or auth recovers
-      break;
-    }
-  }
-}
-
-function BootstrapShell() {
+export default function RootLayout() {
   const router = useRouter();
-  const { setUser, theme, colors, setUserPresence, setTyping, hydrateTheme } = useMobileStore();
-  const [ready, setReady] = useState(false);
+  const { hydrated, user, darkMode, colors, hydrate, syncSystemColorScheme } = useMobileStore();
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      await hydrateTheme().catch(() => undefined);
-      try {
-        const access = await getAccessToken();
-        const refresh = await getRefreshToken();
-        if (access || refresh) {
-          const res = await mobileFetch<{ user: PublicUserDTO }>('/api/v1/auth/me');
-          if (active) {
-            await ensureAccountCacheIsolation(res.user.id).catch(() => undefined);
-            setUser(res.user);
-            const socket = await connectMobileSocket(res.user.id);
-            socket?.on('connect', () => {
-              void flushQueuedOutboundMessages();
-            });
-            socket?.on('presence:update', ({ userId, status }) =>
-              setUserPresence(userId, status === 'ONLINE'),
-            );
-            socket?.on('typing:update', ({ conversationId, userId, displayName, isTyping }) =>
-              setTyping(conversationId, userId, displayName, isTyping),
-            );
-            socket?.on('message:hidden', ({ conversationId }) => {
-              void queryClient.invalidateQueries({ queryKey: ['mobile-messages', conversationId] });
-              void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-            });
-            socket?.on('poll:updated', ({ conversationId }) => {
-              void queryClient.invalidateQueries({ queryKey: ['mobile-messages', conversationId] });
-            });
-            socket?.on('conversation:updated', () => {
-              void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-              void queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
-            });
-            socket?.on('contacts:updated', () => {
-              void queryClient.invalidateQueries({ queryKey: ['mobile-contacts'] });
-            });
-            socket?.on('conversation:cleared', ({ conversationId }) => {
-              void queryClient.invalidateQueries({ queryKey: ['mobile-messages', conversationId] });
-              void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-            });
-            socket?.on('conversation:deleted', ({ conversationId }) => {
-              void queryClient.invalidateQueries({ queryKey: ['mobile-messages', conversationId] });
-              void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-            });
-            void flushQueuedOutboundMessages();
-            void registerForCampusPushNotifications();
-          }
-        }
-      } catch (err) {
-        if (active) {
-          setUser(null);
-          disconnectMobileSocket();
-          if (err instanceof MobileApiError && err.code === 'EMAIL_NOT_VERIFIED') {
-            const targetEmail = typeof err.details?.email === 'string' ? err.details.email : '';
-            setTimeout(() => {
-              router.replace({
-                pathname: '/(auth)/verify-email',
-                params: targetEmail ? { email: targetEmail } : {},
-              });
-            }, 0);
-          }
-        }
-      } finally {
-        if (active) setReady(true);
+    void hydrate().finally(() => {
+      void SplashScreen.hideAsync().catch(() => undefined);
+    });
+  }, [hydrate]);
+
+  useEffect(() => {
+    const sub = Appearance.addChangeListener(() => {
+      syncSystemColorScheme();
+    });
+    return () => sub.remove();
+  }, [syncSystemColorScheme]);
+
+  useEffect(() => {
+    const unsubNotif = subscribeNotificationResponses((route) => {
+      if (user?.id) {
+        router.push(route as never);
       }
-    })();
+    });
+    return unsubNotif;
+  }, [router, user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      disconnectMobileSocket();
+      return;
+    }
+
+    let mounted = true;
+    let activeSocket: Awaited<ReturnType<typeof connectMobileSocket>> = null;
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && mounted) {
+        void connectMobileSocket(user.id);
+        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+      }
+    });
+
+    void connectMobileSocket(user.id).then((socket) => {
+      if (!socket || !mounted) return;
+      activeSocket = socket;
+
+      const onMessageNew = (payload: { message: MessageDTO; clientTempId?: string }) => {
+        const convId = payload.message.conversationId;
+        queryClient.setQueryData<{
+          conversation?: ConversationDTO;
+          messages: MessageDTO[];
+          nextCursor: string | null;
+        }>(['mobile-messages', convId], (old) => {
+          if (!old) return old;
+          const filtered = old.messages.filter(
+            (m) => m.id !== payload.message.id && (!payload.clientTempId || m.id !== payload.clientTempId),
+          );
+          return { ...old, messages: [...filtered, payload.message] };
+        });
+
+        queryClient.setQueryData<{ conversations: ConversationDTO[] }>(['mobile-conversations'], (old) => {
+          if (!old) return old;
+          let found = false;
+          const nextList = old.conversations.map((conv) => {
+            if (conv.id !== convId) return conv;
+            found = true;
+            const isFromOther = payload.message.sender.id !== user.id;
+            return {
+              ...conv,
+              lastMessage: payload.message,
+              updatedAt: payload.message.createdAt,
+              lastMessageAt: payload.message.createdAt,
+              unreadCount: isFromOther ? conv.unreadCount + 1 : conv.unreadCount,
+            };
+          });
+          if (!found) {
+            void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+            return old;
+          }
+          return { conversations: nextList };
+        });
+      };
+
+      const onMessageUpdated = (payload: { message: MessageDTO }) => {
+        const convId = payload.message.conversationId;
+        queryClient.setQueryData<{
+          conversation?: ConversationDTO;
+          messages: MessageDTO[];
+          nextCursor: string | null;
+        }>(['mobile-messages', convId], (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            messages: old.messages.map((m) => (m.id === payload.message.id ? payload.message : m)),
+          };
+        });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+      };
+
+      const onMessageDeleted = (payload: { conversationId: string; messageId: string }) => {
+        queryClient.setQueryData<{
+          conversation?: ConversationDTO;
+          messages: MessageDTO[];
+          nextCursor: string | null;
+        }>(['mobile-messages', payload.conversationId], (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            messages: old.messages.map((m) =>
+              m.id === payload.messageId
+                ? { ...m, deletedAt: new Date().toISOString(), body: 'This message was deleted', attachments: [] }
+                : m,
+            ),
+          };
+        });
+      };
+
+      const onConversationUpdated = () => {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+      };
+
+      const onNotification = () => {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-notifications'] });
+      };
+
+      const onPresenceUpdate = (evt: { userId: string; status: 'ONLINE' | 'OFFLINE' }) => {
+        useMobileStore.getState().setUserPresence(evt.userId, evt.status === 'ONLINE');
+      };
+
+      const onTypingUpdate = (evt: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => {
+        useMobileStore.getState().setTyping(evt.conversationId, evt.userId, evt.displayName, evt.isTyping);
+      };
+
+      socket.on('message:new', onMessageNew);
+      socket.on('message:updated', onMessageUpdated);
+      socket.on('message:deleted', onMessageDeleted);
+      socket.on('conversation:updated', onConversationUpdated);
+      socket.on('conversation:deleted', onConversationUpdated);
+      socket.on('presence:update', onPresenceUpdate);
+      socket.on('typing:update', onTypingUpdate);
+      socket.on('contacts:updated', () => {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-contacts'] });
+      });
+      socket.on('notification:new', onNotification);
+    });
+
+    void registerForCampusPushNotifications();
 
     return () => {
-      active = false;
+      mounted = false;
+      appStateSub.remove();
+      activeSocket?.off('message:new');
+      activeSocket?.off('message:updated');
+      activeSocket?.off('message:deleted');
+      activeSocket?.off('conversation:updated');
+      activeSocket?.off('conversation:deleted');
+      activeSocket?.off('presence:update');
+      activeSocket?.off('typing:update');
+      activeSocket?.off('contacts:updated');
+      activeSocket?.off('notification:new');
     };
-  }, [hydrateTheme, router, setUser, setUserPresence, setTyping]);
+  }, [user?.id]);
 
-  if (!ready) {
+  if (!hydrated) {
     return (
-      <View
-        style={{
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          backgroundColor: colors.background,
-        }}
-      >
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.background }}>
         <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
 
   return (
-    <>
-      <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
-      <Stack screenOptions={{ headerShown: false }} />
-    </>
-  );
-}
-
-export default function RootLayout() {
-  return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
-        <BootstrapShell />
+        <StatusBar style={darkMode ? 'light' : 'dark'} />
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+            contentStyle: { backgroundColor: colors.background },
+          }}
+        >
+          <Stack.Screen name="index" options={{ headerShown: false }} />
+          <Stack.Screen name="(auth)/login" options={{ headerShown: false }} />
+          <Stack.Screen name="(auth)/register" options={{ headerShown: false }} />
+          <Stack.Screen name="(auth)/verify-email" options={{ title: 'Verify Email' }} />
+          <Stack.Screen name="(auth)/forgot-password" options={{ title: 'Reset Password' }} />
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="contacts" options={{ title: 'Contacts' }} />
+          <Stack.Screen name="chat/[id]" options={{ title: 'Conversation' }} />
+          <Stack.Screen name="subject/[id]" options={{ title: 'Subject Workspace' }} />
+        </Stack>
       </QueryClientProvider>
     </SafeAreaProvider>
   );

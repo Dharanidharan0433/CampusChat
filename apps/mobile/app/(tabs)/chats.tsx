@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
-  Image,
   Modal,
   Pressable,
   RefreshControl,
@@ -12,48 +12,90 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import * as DocumentPicker from 'expo-document-picker';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
-import type { ContactDTO, ConversationDTO } from '@mca/shared';
-import { mobileFetch, MobileApiError, resolveMobileFileUrl, uploadMobileFile } from '../../src/lib/api';
-import { loadCachedConversations, saveCachedConversations } from '../../src/lib/offlineDb';
-import { getMobileSocket } from '../../src/lib/socket';
+import type { ContactDTO, ConversationDTO, MessageDTO } from '@mca/shared';
+import { AuthenticatedImage, CampusChatBrandMark, UserAvatar } from '../../src/components/BrandHeader';
+import { mobileFetch, MobileApiError, uploadMobileFile } from '../../src/lib/api';
+import {
+  clearConversationCache,
+  loadCachedConversations,
+  saveCachedConversations,
+} from '../../src/lib/offlineDb';
 import { useMobileStore } from '../../src/stores/useMobileStore';
+
+function formatMessagePreview(conv: ConversationDTO, currentUserId?: string): string {
+  if (conv.draftBody) return `Draft: ${conv.draftBody}`;
+  const msg = conv.lastMessage;
+  if (!msg) return conv.type === 'GROUP' ? 'Group conversation' : 'Start chatting';
+  if (msg.deletedAt) return 'Message deleted';
+  const senderPrefix =
+    conv.type === 'GROUP' && msg.sender.id !== currentUserId ? `${msg.sender.displayName.split(' ')[0]}: ` : '';
+  if (msg.poll) return `${senderPrefix}📊 Poll: ${msg.poll.question}`;
+  if (msg.attachments && msg.attachments.length > 0) {
+    const first = msg.attachments[0]!;
+    if (first.isVoiceNote || first.mimeType.startsWith('audio/')) {
+      return `${senderPrefix}🎤 Voice message${msg.body ? ` · ${msg.body}` : ''}`;
+    }
+    if (first.mimeType.startsWith('image/')) {
+      return `${senderPrefix}📷 Photo${msg.body ? ` · ${msg.body}` : ''}`;
+    }
+    if (first.mimeType.startsWith('video/')) {
+      return `${senderPrefix}🎥 Video${msg.body ? ` · ${msg.body}` : ''}`;
+    }
+    return `${senderPrefix}📄 ${first.originalName}`;
+  }
+  return `${senderPrefix}${msg.body || 'Message'}`;
+}
 
 export default function ChatsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { user, colors, onlineUsers } = useMobileStore();
-  const [search, setSearch] = useState('');
+  const { user, colors, onlineUsers, typingByConv } = useMobileStore();
+
   const [filter, setFilter] = useState<'all' | 'unread' | 'groups'>('all');
   const [showArchived, setShowArchived] = useState(false);
-  const [cached, setCached] = useState<ConversationDTO[]>([]);
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [cachedConversations, setCachedConversations] = useState<ConversationDTO[]>([]);
+
   const [showNewModal, setShowNewModal] = useState<'chat' | 'group' | null>(null);
-  const [peopleSearch, setPeopleSearch] = useState('');
   const [groupTitle, setGroupTitle] = useState('');
   const [groupAvatarUrl, setGroupAvatarUrl] = useState<string | null>(null);
   const [uploadingGroupPhoto, setUploadingGroupPhoto] = useState(false);
   const [joinGroupCode, setJoinGroupCode] = useState('');
+  const [peopleSearch, setPeopleSearch] = useState('');
   const [selectedPeers, setSelectedPeers] = useState<string[]>([]);
   const [menuConv, setMenuConv] = useState<ConversationDTO | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    void loadCachedConversations().then(setCached).catch(() => undefined);
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    void loadCachedConversations()
+      .then((rows) => {
+        if (rows.length > 0) setCachedConversations(rows);
+      })
+      .catch(() => undefined);
   }, []);
 
+  useFocusEffect(
+    useCallback(() => {
+      void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+    }, [queryClient]),
+  );
+
   const conversationsQuery = useQuery({
-    queryKey: ['mobile-conversations', showArchived],
+    queryKey: ['mobile-conversations'],
     queryFn: async () => {
-      const res = await mobileFetch<{ conversations: ConversationDTO[] }>(
-        `/api/v1/conversations${showArchived ? '?includeArchived=true' : ''}`,
-      );
-      if (!showArchived) {
-        void saveCachedConversations(res.conversations).catch(() => undefined);
-      }
+      const res = await mobileFetch<{ conversations: ConversationDTO[] }>('/api/v1/conversations');
+      void saveCachedConversations(res.conversations).catch(() => undefined);
       return res;
     },
   });
@@ -64,51 +106,50 @@ export default function ChatsScreen() {
     enabled: Boolean(showNewModal),
   });
 
-  useEffect(() => {
-    const socket = getMobileSocket();
-    if (!socket) return;
-    const refresh = () => void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-    socket.on('message:new', refresh);
-    socket.on('conversation:updated', refresh);
-    socket.on('conversation:cleared', refresh);
-    socket.on('conversation:deleted', refresh);
-    return () => {
-      socket.off('message:new', refresh);
-      socket.off('conversation:updated', refresh);
-      socket.off('conversation:cleared', refresh);
-      socket.off('conversation:deleted', refresh);
-    };
-  }, [queryClient]);
+  const messageSearchQuery = useQuery({
+    queryKey: ['mobile-msg-search', debouncedSearch],
+    queryFn: () =>
+      mobileFetch<{ messages: MessageDTO[] }>(
+        `/api/v1/search/messages?q=${encodeURIComponent(debouncedSearch)}&limit=15`,
+      ),
+    enabled: debouncedSearch.length >= 2,
+  });
 
-  function labelForConv(c: ConversationDTO) {
-    if (c.type === 'SELF') return 'Saved Messages';
-    if (c.type === 'DIRECT') {
+  const labelForConv = useCallback(
+    (c: ConversationDTO) => {
+      if (c.type === 'SELF') return 'Saved Messages';
+      if (c.title) return c.title;
       const other = c.participants.find((p) => p.userId !== user?.id)?.user;
       return other?.displayName ?? 'Direct Chat';
-    }
-    return c.title ?? 'Conversation';
-  }
+    },
+    [user?.id],
+  );
 
-  const rawList = conversationsQuery.data?.conversations ?? cached;
-  const list = rawList
-    .filter((c) => {
-      if (showArchived && !c.archivedAt) return false;
-      if (!showArchived && c.archivedAt) return false;
-      if (filter === 'unread') return c.unreadCount > 0 || Boolean(c.markedUnread);
-      if (filter === 'groups') return c.type === 'GROUP';
-      return true;
-    })
-    .filter((c) => {
-      if (!search.trim()) return true;
-      return labelForConv(c).toLowerCase().includes(search.trim().toLowerCase());
-    })
-    .sort((a, b) => {
-      if (Boolean(a.pinnedAt) !== Boolean(b.pinnedAt)) return a.pinnedAt ? -1 : 1;
-      return (
-        new Date(b.lastMessageAt ?? b.pinnedAt ?? 0).getTime() -
-        new Date(a.lastMessageAt ?? a.pinnedAt ?? 0).getTime()
-      );
-    });
+  const rawList = conversationsQuery.data?.conversations ?? cachedConversations;
+
+  const list = useMemo(
+    () =>
+      rawList
+        .filter((c) => {
+          if (showArchived) return Boolean(c.archivedAt);
+          if (c.archivedAt) return false;
+          if (filter === 'unread') return c.unreadCount > 0 || Boolean(c.markedUnread);
+          if (filter === 'groups') return c.type === 'GROUP' || c.type === 'CHANNEL';
+          return true;
+        })
+        .filter((c) => {
+          if (!search.trim()) return true;
+          return labelForConv(c).toLowerCase().includes(search.trim().toLowerCase());
+        })
+        .sort((a, b) => {
+          if (Boolean(a.pinnedAt) !== Boolean(b.pinnedAt)) return a.pinnedAt ? -1 : 1;
+          return (
+            new Date(b.lastMessageAt ?? b.pinnedAt ?? 0).getTime() -
+            new Date(a.lastMessageAt ?? a.pinnedAt ?? 0).getTime()
+          );
+        }),
+    [filter, labelForConv, rawList, search, showArchived],
+  );
 
   const registeredContacts = (contactsQuery.data?.contacts ?? []).filter((c) => {
     if (!c.isRegistered || !c.contactUser) return false;
@@ -155,7 +196,50 @@ export default function ChatsScreen() {
     }
   }
 
-  async function handleClearOrDelete(convId: string, kind: 'clear' | 'delete') {
+  async function handleToggleReadState(conv: ConversationDTO) {
+    const isUnread = conv.unreadCount > 0 || Boolean(conv.markedUnread);
+    setBusyAction(true);
+    setMenuConv(null);
+    try {
+      if (isUnread) {
+        await Promise.all([
+          mobileFetch(`/api/v1/conversations/${conv.id}/read`, { method: 'POST', body: JSON.stringify({}) }),
+          mobileFetch(`/api/v1/conversations/${conv.id}/preferences`, {
+            method: 'PATCH',
+            body: JSON.stringify({ markedUnread: false }),
+          }),
+        ]);
+      } else {
+        await mobileFetch(`/api/v1/conversations/${conv.id}/preferences`, {
+          method: 'PATCH',
+          body: JSON.stringify({ markedUnread: true }),
+        });
+      }
+      await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+    } catch (err) {
+      setErrorMsg(err instanceof MobileApiError ? err.message : 'Could not update read state');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  function confirmClearOrDelete(conv: ConversationDTO, kind: 'clear' | 'delete') {
+    const title = kind === 'clear' ? 'Clear Chat History' : 'Delete Chat';
+    const msg =
+      kind === 'clear'
+        ? `Clear messages in "${labelForConv(conv)}" for your account?`
+        : `Remove "${labelForConv(conv)}" from your chat list?`;
+    Alert.alert(title, msg, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: kind === 'clear' ? 'Clear' : 'Delete',
+        style: 'destructive',
+        onPress: () => void runClearOrDelete(conv.id, kind),
+      },
+    ]);
+  }
+
+  async function runClearOrDelete(convId: string, kind: 'clear' | 'delete') {
     setErrorMsg(null);
     setBusyAction(true);
     try {
@@ -164,6 +248,7 @@ export default function ChatsScreen() {
       } else {
         await mobileFetch(`/api/v1/conversations/${convId}`, { method: 'DELETE' });
       }
+      await clearConversationCache(convId);
       setMenuConv(null);
       await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
       await queryClient.invalidateQueries({ queryKey: ['mobile-messages', convId] });
@@ -176,9 +261,16 @@ export default function ChatsScreen() {
 
   async function pickGroupPhoto() {
     setErrorMsg(null);
-    const picked = await DocumentPicker.getDocumentAsync({
-      type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-      copyToCacheDirectory: true,
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setErrorMsg('Allow photo library permission to choose a group photo.');
+      return;
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
     });
     if (picked.canceled || !picked.assets?.[0]) return;
     const asset = picked.assets[0];
@@ -186,9 +278,9 @@ export default function ChatsScreen() {
     try {
       const uploaded = await uploadMobileFile({
         uri: asset.uri,
-        fileName: asset.name ?? 'group.jpg',
+        fileName: asset.fileName ?? `group-${Date.now()}.jpg`,
         mimeType: asset.mimeType ?? 'image/jpeg',
-        sizeBytes: asset.size ?? 1024,
+        sizeBytes: asset.fileSize ?? 50_000,
       });
       setGroupAvatarUrl(uploaded.url);
     } catch (err) {
@@ -231,57 +323,105 @@ export default function ChatsScreen() {
           participantIds: selectedPeers,
         }),
       });
-      setShowNewModal(null);
       setGroupTitle('');
       setGroupAvatarUrl(null);
       setSelectedPeers([]);
+      setShowNewModal(null);
       await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-      router.push({ pathname: '/chat/[id]', params: { id: res.conversation.id, title: res.conversation.title ?? 'Group' } });
+      router.push({
+        pathname: '/chat/[id]',
+        params: { id: res.conversation.id, title: res.conversation.title ?? 'Group' },
+      });
     } catch (err) {
-      setErrorMsg(err instanceof MobileApiError ? err.message : 'Failed to create group');
+      setErrorMsg(err instanceof MobileApiError ? err.message : 'Unable to create group');
     } finally {
       setBusyAction(false);
     }
   }
 
+  const msgMatches = messageSearchQuery.data?.messages ?? [];
+
   return (
-    <SafeAreaView edges={['bottom']} style={[styles.container, { backgroundColor: colors.background }]}>
+    <SafeAreaView edges={['top', 'bottom']} style={[styles.container, { backgroundColor: colors.background }]}>
+      {/* Branded CampusChat Native Header */}
+      <View style={[styles.brandBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <CampusChatBrandMark size={30} />
+          <View>
+            <Text style={{ fontSize: 19, fontWeight: '800', color: colors.text, letterSpacing: -0.3 }}>
+              CampusChat
+            </Text>
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <Pressable
+            onPress={() => void openSavedMessages()}
+            accessibilityLabel="Saved Messages"
+            style={styles.headerAction}
+          >
+            <Ionicons name="bookmark-outline" size={21} color={colors.text} />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/contacts')}
+            accessibilityLabel="Contacts"
+            style={styles.headerAction}
+          >
+            <Ionicons name="people-outline" size={22} color={colors.text} />
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              setSelectedPeers([]);
+              setGroupTitle('');
+              setGroupAvatarUrl(null);
+              setShowNewModal('group');
+            }}
+            accessibilityLabel="New Group"
+            style={styles.headerAction}
+          >
+            <Ionicons name="chatbubbles-outline" size={21} color={colors.text} />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/(tabs)/profile')}
+            accessibilityLabel="Settings"
+            style={styles.headerAction}
+          >
+            <Ionicons name="settings-outline" size={21} color={colors.text} />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* Search Bar */}
       <View style={[styles.searchRow, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search chats..."
-          placeholderTextColor={colors.muted}
-          style={[styles.searchInput, { color: colors.text, backgroundColor: colors.subtle }]}
-        />
-        <Pressable
-          onPress={() => void openSavedMessages()}
-          disabled={busyAction}
-          accessibilityLabel="Open Saved Messages"
-          style={[styles.iconBtn, { backgroundColor: colors.subtle, borderColor: colors.border, borderWidth: 1 }]}
-        >
-          <Ionicons name="bookmark-outline" size={22} color={colors.primary} />
-        </Pressable>
-        <Pressable
-          onPress={() => router.push('/contacts')}
-          accessibilityLabel="Contacts"
-          style={[styles.iconBtn, { backgroundColor: colors.subtle, borderColor: colors.border, borderWidth: 1 }]}
-        >
-          <Ionicons name="people-outline" size={22} color={colors.text} />
-        </Pressable>
+        <View style={[styles.searchBox, { backgroundColor: colors.subtle }]}>
+          <Ionicons name="search-outline" size={18} color={colors.muted} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search chats & messages..."
+            placeholderTextColor={colors.muted}
+            style={{ flex: 1, fontSize: 15, color: colors.text, paddingVertical: 8 }}
+          />
+          {search.length > 0 ? (
+            <Pressable onPress={() => setSearch('')} hitSlop={8}>
+              <Ionicons name="close-circle" size={18} color={colors.muted} />
+            </Pressable>
+          ) : null}
+        </View>
         <Pressable
           onPress={() => {
             setSelectedPeers([]);
             setGroupTitle('');
+            setGroupAvatarUrl(null);
             setShowNewModal('chat');
           }}
           accessibilityLabel="New Chat"
           style={[styles.newBtn, { backgroundColor: colors.primary }]}
         >
-          <Ionicons name="add" size={24} color="#FFF" />
+          <Ionicons name="create-outline" size={22} color="#FFF" />
         </Pressable>
       </View>
 
+      {/* Filter Pills */}
       <View style={[styles.filterBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
         {(['all', 'unread', 'groups'] as const).map((tab) => {
           const active = !showArchived && filter === tab;
@@ -294,9 +434,7 @@ export default function ChatsScreen() {
               }}
               style={[
                 styles.filterPill,
-                {
-                  backgroundColor: active ? colors.primary : colors.subtle,
-                },
+                { backgroundColor: active ? colors.primary : colors.subtle },
               ]}
             >
               <Text style={{ color: active ? '#FFF' : colors.text, fontWeight: '700', fontSize: 13, textTransform: 'capitalize' }}>
@@ -318,7 +456,7 @@ export default function ChatsScreen() {
             },
           ]}
         >
-          <Ionicons name="archive-outline" size={16} color={showArchived ? colors.surface : colors.text} />
+          <Ionicons name="archive-outline" size={15} color={showArchived ? colors.surface : colors.text} />
           <Text style={{ color: showArchived ? colors.surface : colors.text, fontWeight: '700', fontSize: 13 }}>
             Archived
           </Text>
@@ -359,17 +497,70 @@ export default function ChatsScreen() {
               onRefresh={() => void conversationsQuery.refetch()}
             />
           }
+          ListFooterComponent={
+            debouncedSearch.length >= 2 && msgMatches.length > 0 ? (
+              <View style={{ padding: 12, gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.muted, letterSpacing: 0.4 }}>
+                  MESSAGES MATCHING &ldquo;{debouncedSearch}&rdquo;
+                </Text>
+                {msgMatches.map((m) => (
+                  <Pressable
+                    key={m.id}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/chat/[id]',
+                        params: { id: m.conversationId, focusMessageId: m.id },
+                      })
+                    }
+                    style={{
+                      backgroundColor: colors.surface,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      padding: 12,
+                      gap: 3,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <Text style={{ fontWeight: '700', fontSize: 13, color: colors.primary }}>
+                        {m.sender.displayName}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: colors.muted }}>
+                        {new Date(m.createdAt).toLocaleDateString()}
+                      </Text>
+                    </View>
+                    <Text numberOfLines={2} style={{ fontSize: 14, color: colors.text }}>
+                      {m.body}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : undefined
+          }
           ListEmptyComponent={
             <View style={styles.empty}>
-              <Text style={{ color: colors.muted, fontSize: 15, textAlign: 'center' }}>
+              <Ionicons name="chatbubble-ellipses-outline" size={44} color={colors.muted} style={{ marginBottom: 8 }} />
+              <Text style={{ color: colors.muted, fontSize: 15, textAlign: 'center', marginBottom: 14 }}>
                 {showArchived
                   ? 'No archived chats.'
                   : filter === 'unread'
                     ? 'No unread conversations.'
                     : filter === 'groups'
                       ? 'No group chats yet.'
-                      : 'No conversations yet. Tap + to start a new chat from Contacts.'}
+                      : 'No conversations yet. Start a chat with a contact or create a group.'}
               </Text>
+              {!showArchived && filter === 'all' && (
+                <Pressable
+                  onPress={() => {
+                    setSelectedPeers([]);
+                    setGroupTitle('');
+                    setShowNewModal('chat');
+                  }}
+                  style={{ backgroundColor: colors.primary, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12 }}
+                >
+                  <Text style={{ color: '#FFF', fontWeight: '700' }}>Start New Chat</Text>
+                </Pressable>
+              )}
             </View>
           }
           renderItem={({ item }) => {
@@ -377,59 +568,91 @@ export default function ChatsScreen() {
               item.type === 'DIRECT' ? item.participants.find((p) => p.userId !== user?.id)?.user : null;
             const title = labelForConv(item);
             const isOnline = other ? Boolean(onlineUsers[other.id] ?? other.isOnline) : false;
+            const typingList = (typingByConv[item.id] ?? []).filter((t) => t.userId !== user?.id);
+            const typingLabel =
+              typingList.length > 0 ? `${typingList.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...` : '';
+            const isMuted =
+              Boolean(item.notificationsMuted) ||
+              Boolean(item.mutedUntil && new Date(item.mutedUntil) > new Date());
+            const sentByMe = item.lastMessage?.sender.id === user?.id;
+            const readCount = item.lastMessage?.receipts.readCount ?? 0;
+            const deliveredCount = item.lastMessage?.receipts.deliveredCount ?? 0;
 
             return (
               <Pressable
-                onPress={() => router.push({ pathname: '/chat/[id]', params: { id: item.id, title } })}
+                onPress={() =>
+                  router.push({ pathname: '/chat/[id]', params: { id: item.id, title } })
+                }
                 onLongPress={() => setMenuConv(item)}
                 style={[styles.row, { borderBottomColor: colors.border, backgroundColor: colors.surface }]}
               >
-                <View style={[styles.avatar, { backgroundColor: colors.primarySoft }]}>
-                  {item.type === 'SELF' ? (
-                    <Ionicons name="bookmark" size={22} color={colors.primary} />
-                  ) : (
-                    <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 16 }}>
-                      {title.slice(0, 2).toUpperCase()}
-                    </Text>
-                  )}
-                  {isOnline && <View style={[styles.onlineDot, { borderColor: colors.surface }]} />}
-                </View>
+                <UserAvatar
+                  name={title}
+                  uri={item.type === 'GROUP' ? item.avatarUrl : other?.avatarUrl ?? item.avatarUrl}
+                  size={48}
+                  isGroup={item.type === 'GROUP'}
+                  isSelf={item.type === 'SELF'}
+                  online={isOnline}
+                />
 
                 <View style={{ flex: 1, gap: 3 }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flex: 1 }}>
                       {Boolean(item.pinnedAt) && <Ionicons name="pin" size={14} color={colors.primary} />}
-                      {item.notificationsMuted && <Ionicons name="volume-mute" size={14} color={colors.muted} />}
+                      {isMuted && <Ionicons name="volume-mute" size={14} color={colors.muted} />}
                       <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '700', fontSize: 16, flex: 1 }}>
                         {title}
                       </Text>
                     </View>
                     {item.lastMessageAt && (
-                      <Text style={{ color: colors.muted, fontSize: 12 }}>
+                      <Text style={{ color: item.unreadCount > 0 ? colors.primary : colors.muted, fontSize: 12, fontWeight: item.unreadCount > 0 ? '700' : '400' }}>
                         {new Date(item.lastMessageAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </Text>
                     )}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 3 }}>
+                      {!typingLabel && sentByMe && item.lastMessage && !item.lastMessage.deletedAt && (
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            fontWeight: '700',
+                            color: readCount > 0 ? colors.primary : colors.muted,
+                          }}
+                        >
+                          {readCount > 0 || deliveredCount > 0 ? '✓✓' : '✓'}
+                        </Text>
+                      )}
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: typingLabel ? colors.primary : item.draftBody ? colors.danger : colors.muted,
+                          fontSize: 14,
+                          fontWeight: typingLabel ? '600' : '400',
+                          flex: 1,
+                        }}
+                      >
+                        {typingLabel || formatMessagePreview(item, user?.id)}
+                      </Text>
+                    </View>
+
                     {(item.unreadCount > 0 || item.markedUnread) && (
-                      <View style={[styles.badge, { backgroundColor: colors.primary }]}>
-                        <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '700' }}>
-                          {item.unreadCount > 0 ? item.unreadCount : '•'}
+                      <View style={[styles.badge, { backgroundColor: isMuted ? colors.muted : colors.primary }]}>
+                        <Text style={{ color: '#FFF', fontSize: 11, fontWeight: '800' }}>
+                          {item.unreadCount > 0 ? item.unreadCount : ''}
                         </Text>
                       </View>
                     )}
                   </View>
-                  <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 14 }}>
-                    {item.draftBody
-                      ? `Draft: ${item.draftBody}`
-                      : item.lastMessage?.body || (item.type === 'GROUP' ? 'Group conversation' : 'Start chatting')}
-                  </Text>
                 </View>
 
                 <Pressable
                   onPress={() => setMenuConv(item)}
                   accessibilityLabel={`Options for ${title}`}
-                  style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                  style={{ width: 38, height: 44, alignItems: 'center', justifyContent: 'center' }}
                 >
-                  <Ionicons name="ellipsis-vertical" size={20} color={colors.muted} />
+                  <Ionicons name="ellipsis-vertical" size={18} color={colors.muted} />
                 </Pressable>
               </Pressable>
             );
@@ -458,28 +681,65 @@ export default function ChatsScreen() {
                 </Pressable>
 
                 <Pressable
-                  onPress={() =>
-                    void updateConvPreference(menuConv.id, {
-                      mutedUntil: menuConv.notificationsMuted
-                        ? null
-                        : new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
-                    })
-                  }
+                  onPress={() => {
+                    const isMuted =
+                      Boolean(menuConv.notificationsMuted) ||
+                      Boolean(menuConv.mutedUntil && new Date(menuConv.mutedUntil) > new Date());
+                    if (isMuted) {
+                      void updateConvPreference(menuConv.id, { notificationsMuted: false, mutedUntil: null });
+                    } else {
+                      Alert.alert('Mute Notifications', 'Choose mute duration', [
+                        {
+                          text: '1 hour',
+                          onPress: () =>
+                            void updateConvPreference(menuConv.id, {
+                              notificationsMuted: true,
+                              mutedUntil: new Date(Date.now() + 3600 * 1000).toISOString(),
+                            }),
+                        },
+                        {
+                          text: '8 hours',
+                          onPress: () =>
+                            void updateConvPreference(menuConv.id, {
+                              notificationsMuted: true,
+                              mutedUntil: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+                            }),
+                        },
+                        {
+                          text: '7 days',
+                          onPress: () =>
+                            void updateConvPreference(menuConv.id, {
+                              notificationsMuted: true,
+                              mutedUntil: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+                            }),
+                        },
+                        {
+                          text: 'Always',
+                          onPress: () =>
+                            void updateConvPreference(menuConv.id, {
+                              notificationsMuted: true,
+                              mutedUntil: null,
+                            }),
+                        },
+                        { text: 'Cancel', style: 'cancel' },
+                      ]);
+                    }
+                  }}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
                 >
                   <Ionicons name="notifications-off-outline" size={20} color={colors.text} />
                   <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {menuConv.notificationsMuted ? 'Unmute Notifications' : 'Mute Notifications (8 hours)'}
+                    {menuConv.notificationsMuted ? 'Unmute Notifications' : 'Mute Notifications'}
                   </Text>
                 </Pressable>
 
                 <Pressable
-                  onPress={() => void updateConvPreference(menuConv.id, { markedUnread: !menuConv.markedUnread })}
+                  onPress={() => void handleToggleReadState(menuConv)}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
                 >
                   <Ionicons name="mail-unread-outline" size={20} color={colors.text} />
                   <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {menuConv.markedUnread ? 'Mark as Read' : 'Mark as Unread'}
+                    {menuConv.unreadCount > 0 || menuConv.markedUnread ? 'Mark as Read' : 'Mark as Unread'}
                   </Text>
                 </Pressable>
 
@@ -494,17 +754,17 @@ export default function ChatsScreen() {
                 </Pressable>
 
                 <Pressable
-                  onPress={() => void handleClearOrDelete(menuConv.id, 'clear')}
+                  onPress={() => confirmClearOrDelete(menuConv, 'clear')}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
                 >
-                  <Ionicons name="brush-outline" size={20} color={colors.warning} />
+                  <Ionicons name="trash-bin-outline" size={20} color={colors.warning} />
                   <Text style={{ color: colors.warning, fontSize: 15, fontWeight: '600' }}>
                     Clear Chat History (Only Me)
                   </Text>
                 </Pressable>
 
                 <Pressable
-                  onPress={() => void handleClearOrDelete(menuConv.id, 'delete')}
+                  onPress={() => confirmClearOrDelete(menuConv, 'delete')}
                   style={[styles.sheetAction, { borderColor: colors.border }]}
                 >
                   <Ionicons name="trash-outline" size={20} color={colors.danger} />
@@ -522,7 +782,7 @@ export default function ChatsScreen() {
         </Pressable>
       </Modal>
 
-      {/* New Chat / Group Modal (Private Contacts) */}
+      {/* New Chat / Group Modal */}
       <Modal visible={Boolean(showNewModal)} animationType="slide" onRequestClose={() => setShowNewModal(null)}>
         <SafeAreaView style={[styles.container, { backgroundColor: colors.background, padding: 16, gap: 12 }]}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -536,9 +796,7 @@ export default function ChatsScreen() {
 
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <Pressable
-              onPress={() => {
-                setShowNewModal(showNewModal === 'group' ? 'chat' : 'group');
-              }}
+              onPress={() => setShowNewModal(showNewModal === 'group' ? 'chat' : 'group')}
               style={[styles.quickBtn, { borderColor: colors.border, backgroundColor: colors.surface }]}
             >
               <Ionicons name="people-outline" size={18} color={colors.primary} />
@@ -562,9 +820,9 @@ export default function ChatsScreen() {
             <View style={{ gap: 8 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 {groupAvatarUrl ? (
-                  <Image
-                    source={{ uri: resolveMobileFileUrl(groupAvatarUrl) }}
-                    style={{ width: 48, height: 48, borderRadius: 12 }}
+                  <AuthenticatedImage
+                    uri={groupAvatarUrl}
+                    style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.subtle }}
                   />
                 ) : null}
                 <Pressable
@@ -586,9 +844,9 @@ export default function ChatsScreen() {
               <TextInput
                 value={groupTitle}
                 onChangeText={setGroupTitle}
-                placeholder="Group Name (e.g. Study Group)"
+                placeholder="Group Name (e.g. Placement Prep)"
                 placeholderTextColor={colors.muted}
-                style={[styles.searchInput, { flex: 0, minHeight: 48, color: colors.text, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }]}
+                style={[styles.modalInput, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
               />
             </View>
           ) : (
@@ -599,7 +857,7 @@ export default function ChatsScreen() {
                 autoCapitalize="characters"
                 placeholder="Join group with invite code..."
                 placeholderTextColor={colors.muted}
-                style={[styles.searchInput, { color: colors.text, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }]}
+                style={[styles.modalInput, { flex: 1, color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
               />
               <Pressable
                 onPress={() => void handleJoinGroupByCode()}
@@ -616,7 +874,7 @@ export default function ChatsScreen() {
             onChangeText={setPeopleSearch}
             placeholder="Filter saved contacts..."
             placeholderTextColor={colors.muted}
-            style={[styles.searchInput, { flex: 0, minHeight: 48, color: colors.text, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }]}
+            style={[styles.modalInput, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
           />
 
           <FlatList
@@ -657,6 +915,7 @@ export default function ChatsScreen() {
                   }}
                   style={[styles.row, { borderBottomColor: colors.border, backgroundColor: selected ? colors.primarySoft : colors.surface }]}
                 >
+                  <UserAvatar name={contact.displayName} uri={peer.avatarUrl} size={42} online={Boolean(peer.isOnline)} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>
                       {contact.displayName}
@@ -696,31 +955,47 @@ export default function ChatsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  brandBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+  },
+  headerAction: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   searchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderBottomWidth: 1,
   },
-  searchInput: {
+  searchBox: {
     flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    minHeight: 44,
+  },
+  modalInput: {
     borderRadius: 12,
     paddingHorizontal: 14,
-    minHeight: 48,
-    fontSize: 16,
-  },
-  iconBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
+    minHeight: 46,
+    fontSize: 15,
+    borderWidth: 1,
   },
   newBtn: {
-    width: 48,
-    height: 48,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -737,6 +1012,7 @@ const styles = StyleSheet.create({
   },
   filterBar: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -744,7 +1020,7 @@ const styles = StyleSheet.create({
   },
   filterPill: {
     paddingHorizontal: 14,
-    minHeight: 38,
+    minHeight: 34,
     borderRadius: 999,
     justifyContent: 'center',
     alignItems: 'center',
@@ -755,57 +1031,19 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    minHeight: 72,
     borderBottomWidth: 1,
-  },
-  avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  onlineDot: {
-    position: 'absolute',
-    right: 0,
-    bottom: 0,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: '#16A34A',
-    borderWidth: 2,
   },
   badge: {
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    marginLeft: 4,
-  },
-  empty: { padding: 32, alignItems: 'center', justifyContent: 'center' },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(24,24,27,0.55)',
-    justifyContent: 'flex-end',
-  },
-  sheetCard: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderWidth: 1,
-    padding: 18,
-    gap: 8,
-  },
-  sheetAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    minHeight: 48,
-    borderBottomWidth: 1,
-    paddingHorizontal: 4,
-  },
-  createGroupBtn: {
-    borderRadius: 12,
-    minHeight: 48,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(24,24,27,0.55)', justifyContent: 'flex-end' },
+  sheetCard: { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, padding: 16, gap: 4 },
+  sheetAction: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, borderBottomWidth: 1 },
+  createGroupBtn: { minHeight: 50, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
 });

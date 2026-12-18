@@ -75,7 +75,12 @@ export async function createPresignedUpload(params: {
 
 export async function readS3ObjectStream(
   storageKey: string,
-): Promise<{ stream: NodeJS.ReadableStream; contentLength?: number } | null> {
+  range?: string,
+): Promise<{
+  stream: NodeJS.ReadableStream;
+  contentLength?: number;
+  contentRange?: string;
+} | null> {
   if (env.STORAGE_DRIVER !== 's3') return null;
   try {
     const client = getS3Client();
@@ -83,12 +88,14 @@ export async function readS3ObjectStream(
       new GetObjectCommand({
         Bucket: env.S3_BUCKET,
         Key: storageKey,
+        ...(range ? { Range: range } : {}),
       }),
     );
     if (!res.Body) return null;
     return {
       stream: res.Body as NodeJS.ReadableStream,
       contentLength: res.ContentLength,
+      contentRange: res.ContentRange,
     };
   } catch {
     return null;
@@ -118,6 +125,45 @@ export async function validateFileSignature(mimeType: string, buffer: Buffer): P
         buffer.length >= 12 &&
         buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
         buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    case 'audio/webm':
+    case 'video/webm':
+      return (
+        buffer.length >= 4 &&
+        buffer[0] === 0x1a &&
+        buffer[1] === 0x45 &&
+        buffer[2] === 0xdf &&
+        buffer[3] === 0xa3
+      );
+    case 'audio/mp4':
+    case 'audio/m4a':
+    case 'video/mp4':
+    case 'video/quicktime': {
+      if (buffer.length < 8) return false;
+      const boxType = buffer.subarray(4, 8).toString('ascii');
+      if (boxType === 'ftyp') return true;
+      return mimeType === 'video/quicktime' && ['moov', 'mdat', 'wide', 'free'].includes(boxType);
+    }
+    case 'audio/ogg':
+      return buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === 'OggS';
+    case 'audio/wav':
+      return (
+        buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WAVE'
+      );
+    case 'audio/mpeg':
+      return (
+        buffer.length >= 3 &&
+        (buffer.subarray(0, 3).toString('ascii') === 'ID3' ||
+          (buffer[0] === 0xff && (buffer[1]! & 0xe0) === 0xe0))
+      );
+    case 'audio/aac':
+      return (
+        buffer.length >= 4 &&
+        ((buffer[0] === 0xff && (buffer[1]! & 0xf6) === 0xf0) ||
+          buffer.subarray(0, 4).toString('ascii') === 'ADIF' ||
+          (buffer.length >= 8 && buffer.subarray(4, 8).toString('ascii') === 'ftyp'))
       );
     case 'application/pdf':
       return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
