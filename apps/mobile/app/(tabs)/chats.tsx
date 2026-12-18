@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
@@ -77,6 +77,8 @@ export default function ChatsScreen() {
     return () => clearTimeout(t);
   }, [search]);
 
+  // Real-time socket updates patch ['mobile-conversations'] directly;
+  // avoid refetching on every tab switch so cached rows stay instant.
   useEffect(() => {
     void loadCachedConversations()
       .then((rows) => {
@@ -84,12 +86,6 @@ export default function ChatsScreen() {
       })
       .catch(() => undefined);
   }, []);
-
-  useFocusEffect(
-    useCallback(() => {
-      void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-    }, [queryClient]),
-  );
 
   const conversationsQuery = useQuery({
     queryKey: ['mobile-conversations'],

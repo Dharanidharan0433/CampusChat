@@ -31,7 +31,6 @@ export default function SubjectsScreen() {
   const queryClient = useQueryClient();
   const { colors } = useMobileStore();
   const [search, setSearch] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
   const [joinErr, setJoinErr] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
@@ -56,24 +55,6 @@ export default function SubjectsScreen() {
       return res;
     },
   });
-
-  async function handleJoinCode() {
-    if (!inviteCode.trim()) return;
-    setJoinErr(null);
-    try {
-      const res = await mobileFetch<{ community: CommunityDTO }>('/api/v1/communities/join-by-code', {
-        method: 'POST',
-        body: JSON.stringify({ inviteCode: inviteCode.trim() }),
-      });
-      setInviteCode('');
-      await queryClient.invalidateQueries({ queryKey: ['mobile-communities'] });
-      if (res.community.myStatus !== 'PENDING') {
-        router.push({ pathname: '/subject/[id]', params: { id: res.community.id, name: res.community.name } });
-      }
-    } catch (err) {
-      setJoinErr(err instanceof Error ? err.message : 'Invalid invite code');
-    }
-  }
 
   async function handleCreateSubject() {
     if (!newName.trim()) return;
@@ -122,7 +103,7 @@ export default function SubjectsScreen() {
         <TextInput
           value={search}
           onChangeText={setSearch}
-          placeholder="Search subjects or code..."
+          placeholder="Search subjects..."
           placeholderTextColor={colors.muted}
           style={[styles.input, { color: colors.text, backgroundColor: colors.subtle }]}
         />
@@ -133,20 +114,6 @@ export default function SubjectsScreen() {
         >
           <Ionicons name="add" size={20} color="#FFF" />
           <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>New</Text>
-        </Pressable>
-      </View>
-
-      <View style={[styles.joinBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
-        <TextInput
-          value={inviteCode}
-          onChangeText={setInviteCode}
-          autoCapitalize="characters"
-          placeholder="Enter invite code to join..."
-          placeholderTextColor={colors.muted}
-          style={[styles.input, { color: colors.text, backgroundColor: colors.subtle }]}
-        />
-        <Pressable onPress={() => void handleJoinCode()} style={[styles.joinBtn, { backgroundColor: colors.text }]}>
-          <Text style={{ color: colors.surface, fontWeight: '700', fontSize: 13 }}>Join</Text>
         </Pressable>
       </View>
 
@@ -241,7 +208,7 @@ export default function SubjectsScreen() {
                   </Pressable>
                 ) : (
                   <Text style={{ color: colors.primary, fontWeight: '600', fontSize: 13, marginTop: 4 }}>
-                    Open Chat · Materials · Updates · Doubts →
+                    Chat · Materials · Updates →
                   </Text>
                 )}
               </Pressable>

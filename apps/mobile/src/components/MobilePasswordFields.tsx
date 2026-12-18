@@ -9,8 +9,8 @@ export function MobilePasswordFields({
   onPasswordChange,
   confirmPassword,
   onConfirmPasswordChange,
-  passwordPlaceholder = 'At least 8 characters',
-  confirmPlaceholder = 'Re-enter password',
+  passwordPlaceholder = 'Password',
+  confirmPlaceholder = 'Confirm Password',
   passwordError,
   confirmError,
   email,
@@ -55,6 +55,7 @@ export function MobilePasswordFields({
   return (
     <View style={{ gap: 10 }}>
       <View style={{ gap: 6 }}>
+        <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>Password</Text>
         <View
           style={[
             styles.pwdWrap,
@@ -144,6 +145,7 @@ export function MobilePasswordFields({
       </View>
 
       <View style={{ gap: 6 }}>
+        <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>Confirm Password</Text>
         <View
           style={[
             styles.pwdWrap,

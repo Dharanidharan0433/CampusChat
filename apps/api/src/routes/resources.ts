@@ -1,16 +1,22 @@
 import { Router } from 'express';
 import {
+  CreatePersonalFolderSchema,
   CreateStudyResourceSchema,
   ModerateResourceSchema,
   ResourceCategorySchema,
   ResourceFeedbackSchema,
+  UpdatePersonalFolderSchema,
   UpdateReadingProgressSchema,
   UpdateStudyResourceSchema,
 } from '@mca/shared';
 import { z } from 'zod';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { publicUserSelect, serializeStudyResource } from '../lib/serializers.js';
+import {
+  publicUserSelect,
+  serializePersonalFolder,
+  serializeStudyResource,
+} from '../lib/serializers.js';
 import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import { recordAuditLog } from '../services/audit.js';
 import { dispatchNotifications } from '../services/notifications.js';
@@ -117,7 +123,157 @@ resourcesRouter.get('/', async (req, res) => {
     return Boolean(role && COMMUNITY_MANAGER_ROLES.includes(role));
   });
 
-  res.json({ resources: visible.map((r) => serializeStudyResource(r, userId)) });
+  const folders = communityId
+    ? await prisma.personalFolder.findMany({
+        where: { communityId },
+        orderBy: { name: 'asc' },
+        include: { _count: { select: { notes: true, resources: true, children: true } } },
+      })
+    : [];
+
+  res.json({
+    resources: visible.map((r) => serializeStudyResource(r, userId)),
+    ...(communityId ? { folders: folders.map(serializePersonalFolder) } : {}),
+  });
+});
+
+resourcesRouter.get('/folders', async (req, res) => {
+  const userId = req.user!.id;
+  const communityId = req.query.communityId ? String(req.query.communityId) : undefined;
+  if (!communityId) {
+    throw new BadRequestError('communityId is required');
+  }
+  await assertCommunityMember(userId, communityId);
+
+  const folders = await prisma.personalFolder.findMany({
+    where: { communityId },
+    orderBy: { name: 'asc' },
+    include: { _count: { select: { notes: true, resources: true, children: true } } },
+  });
+  res.json({ folders: folders.map(serializePersonalFolder) });
+});
+
+resourcesRouter.post('/folders', async (req, res) => {
+  const userId = req.user!.id;
+  const input = CreatePersonalFolderSchema.parse(req.body);
+  if (!input.communityId) {
+    throw new BadRequestError('communityId is required for subject material folders');
+  }
+
+  const member = await assertCommunityMember(userId, input.communityId);
+  const subject = await prisma.community.findUniqueOrThrow({
+    where: { id: input.communityId },
+    select: { allowStudentResources: true },
+  });
+  if (!COMMUNITY_MANAGER_ROLES.includes(member.role) && !subject.allowStudentResources) {
+    throw new ForbiddenError('Folder creation is limited to subject managers');
+  }
+
+  if (input.parentId) {
+    const parent = await prisma.personalFolder.findFirst({
+      where: { id: input.parentId, communityId: input.communityId },
+      select: { id: true },
+    });
+    if (!parent) throw new NotFoundError('Parent folder not found in this subject');
+  }
+
+  const folder = await prisma.personalFolder.create({
+    data: {
+      userId,
+      communityId: input.communityId,
+      parentId: input.parentId ?? null,
+      name: input.name,
+      color: input.color ?? null,
+    },
+    include: { _count: { select: { notes: true, resources: true, children: true } } },
+  });
+  res.status(201).json({ folder: serializePersonalFolder(folder) });
+});
+
+resourcesRouter.patch('/folders/:id', async (req, res) => {
+  const userId = req.user!.id;
+  const input = UpdatePersonalFolderSchema.parse(req.body);
+  const existing = await prisma.personalFolder.findUnique({
+    where: { id: req.params.id },
+  });
+  if (!existing || !existing.communityId) {
+    throw new NotFoundError('Subject folder not found');
+  }
+
+  const member = await assertCommunityMember(userId, existing.communityId);
+  if (existing.userId !== userId && !COMMUNITY_MANAGER_ROLES.includes(member.role)) {
+    throw new ForbiddenError('You do not have permission to edit this folder');
+  }
+
+  if (input.parentId !== undefined && input.parentId !== null) {
+    if (input.parentId === existing.id) {
+      throw new BadRequestError('A folder cannot be placed inside itself');
+    }
+    const allFolders = await prisma.personalFolder.findMany({
+      where: { communityId: existing.communityId },
+      select: { id: true, parentId: true },
+    });
+    const byId = new Map(allFolders.map((f) => [f.id, f.parentId]));
+    if (!byId.has(input.parentId)) throw new NotFoundError('Target folder not found');
+    let cursor: string | null | undefined = input.parentId;
+    while (cursor) {
+      if (cursor === existing.id) {
+        throw new BadRequestError('Cannot move a folder inside one of its subfolders');
+      }
+      cursor = byId.get(cursor);
+    }
+  }
+
+  const updated = await prisma.personalFolder.update({
+    where: { id: existing.id },
+    data: {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+      ...(input.color !== undefined ? { color: input.color } : {}),
+    },
+    include: { _count: { select: { notes: true, resources: true, children: true } } },
+  });
+  res.json({ folder: serializePersonalFolder(updated) });
+});
+
+resourcesRouter.delete('/folders/:id', async (req, res) => {
+  const userId = req.user!.id;
+  const existing = await prisma.personalFolder.findUnique({
+    where: { id: req.params.id },
+  });
+  if (!existing || !existing.communityId) {
+    throw new NotFoundError('Subject folder not found');
+  }
+
+  const member = await assertCommunityMember(userId, existing.communityId);
+  if (existing.userId !== userId && !COMMUNITY_MANAGER_ROLES.includes(member.role)) {
+    throw new ForbiddenError('You do not have permission to delete this folder');
+  }
+
+  const allFolders = await prisma.personalFolder.findMany({
+    where: { communityId: existing.communityId },
+    select: { id: true, parentId: true },
+  });
+  const subtreeIds = new Set<string>([existing.id]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const f of allFolders) {
+      if (f.parentId && subtreeIds.has(f.parentId) && !subtreeIds.has(f.id)) {
+        subtreeIds.add(f.id);
+        added = true;
+      }
+    }
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.studyResource.updateMany({
+      where: { communityId: existing.communityId, folderId: { in: Array.from(subtreeIds) } },
+      data: { folderId: existing.parentId ?? null },
+    });
+    await tx.personalFolder.delete({ where: { id: existing.id } });
+  });
+  res.json({ ok: true });
 });
 
 resourcesRouter.get('/bookmarks', async (req, res) => {
@@ -215,12 +371,19 @@ resourcesRouter.post('/', async (req, res) => {
     if (!unit) throw new BadRequestError('Selected unit does not belong to this subject');
   }
   if (input.folderId) {
-    if (input.communityId) throw new BadRequestError('Personal folders apply to personal library files');
-    const folder = await prisma.personalFolder.findFirst({
-      where: { id: input.folderId, userId },
-      select: { id: true },
-    });
-    if (!folder) throw new BadRequestError('Selected folder does not exist');
+    if (input.communityId) {
+      const folder = await prisma.personalFolder.findFirst({
+        where: { id: input.folderId, communityId: input.communityId },
+        select: { id: true },
+      });
+      if (!folder) throw new BadRequestError('Selected folder does not belong to this subject');
+    } else {
+      const folder = await prisma.personalFolder.findFirst({
+        where: { id: input.folderId, userId, communityId: null },
+        select: { id: true },
+      });
+      if (!folder) throw new BadRequestError('Selected folder does not exist');
+    }
   }
   if (input.sourceResourceId) {
     await assertResourceAccess(userId, input.sourceResourceId);
@@ -302,13 +465,20 @@ resourcesRouter.patch('/:id', async (req, res) => {
       });
       if (!unit) throw new BadRequestError('Target unit does not belong to this subject');
     }
+    if (input.folderId !== undefined && input.folderId !== null) {
+      const folder = await prisma.personalFolder.findFirst({
+        where: { id: input.folderId, communityId: resource.communityId },
+        select: { id: true },
+      });
+      if (!folder) throw new BadRequestError('Target folder does not belong to this subject');
+    }
   } else {
     if (resource.uploaderId !== userId) {
       throw new ForbiddenError('Cannot modify another user personal file');
     }
     if (input.folderId !== undefined && input.folderId !== null) {
       const folder = await prisma.personalFolder.findFirst({
-        where: { id: input.folderId, userId },
+        where: { id: input.folderId, userId, communityId: null },
         select: { id: true },
       });
       if (!folder) throw new BadRequestError('Target folder not found');

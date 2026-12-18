@@ -227,7 +227,7 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
     await tab1.bringToFront();
     await tab1.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(tab1).toHaveURL(/\/chats/, { timeout: 10_000 });
-    await tab1.getByRole('link', { name: 'Open profile' }).click();
+    await tab1.getByRole('link', { name: 'Open settings' }).click();
     await expect(tab1.getByRole('heading', { name: `Student Beta ${suffix}` })).toBeVisible({
       timeout: 10_000,
     });
@@ -315,14 +315,14 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
     await expect(facPage).toHaveURL(/\/subjects\//);
 
     await facPage.getByRole('tab', { name: 'Materials' }).click();
-    await facPage.getByRole('button', { name: 'Upload Material' }).click();
+    await facPage.getByRole('button', { name: 'Upload File' }).click();
     await facPage.getByPlaceholder(/Material title/i).fill(`Official Consensus PDF ${suffix}`);
     await facPage.locator('input[type="file"]').setInputFiles({
       name: 'consensus-notes.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4\n%Official Faculty Notes'),
     });
-    await facPage.getByRole('button', { name: 'Publish Resource' }).click();
+    await facPage.getByRole('button', { name: 'Save Material' }).click();
     await expect(facPage.getByText(`Official Consensus PDF ${suffix}`)).toBeVisible();
     await facPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'rc-faculty-subject.png') });
 
@@ -416,31 +416,22 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
     await expect(page.getByRole('heading', { name: /^Contacts$/i })).toBeVisible();
     await page.screenshot({ path: path.join(afterDir, 'after-contacts.png') });
 
-    // Simplified Create Subject -> Study / Flashcards
+    // Simplified Create Subject -> Direct Chat & Folders & Updates
     await page.goto('/subjects');
     await page.getByRole('button', { name: /create subject/i }).click();
     const wsDialog = page.getByRole('dialog', { name: 'Create subject' });
     await wsDialog.getByLabel('Subject Name').fill(`My Personal Desk ${suffix}`);
     await wsDialog.getByRole('button', { name: 'Create Subject' }).click();
     await expect(page).toHaveURL(/\/subjects\//);
+    await expect(page.getByRole('tab')).toHaveCount(3);
     await page.screenshot({ path: path.join(afterDir, 'after-subjects.png') });
 
-    await page.getByRole('button', { name: /Study \/ Flashcards/i }).click();
-    await page.getByPlaceholder('Prompt / Term').fill('CAP Theorem');
-    await page.getByPlaceholder('Concise answer / formula').fill('Consistency, Availability, Partition Tolerance');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(page.getByText('CAP Theorem')).toBeVisible({ timeout: 10_000 });
-    await page.getByText('CAP Theorem').click();
-    await page.getByRole('button', { name: 'Easy' }).first().click();
-    await expect(page.getByText(/Mastered|EASY/i).first()).toBeVisible({ timeout: 10_000 });
+    // Main Updates Feed & Settings Safe Legacy Archive
+    await page.goto('/updates');
+    await expect(page.getByRole('heading', { name: 'Updates' })).toBeVisible();
+    await page.screenshot({ path: path.join(afterDir, 'after-updates.png') });
 
-    // Library Downloads + Folder + Upload
-    await page.goto('/library');
-    await expect(page.getByRole('heading', { name: /Downloads \(/i })).toBeVisible();
-    await page.screenshot({ path: path.join(afterDir, 'after-library.png') });
-
-    // Profile 9-category hub + Linked Devices & Storage separation
-    await page.goto('/profile');
+    await page.goto('/settings');
     await expect(page.getByRole('button', { name: /Linked Devices/i })).toBeVisible();
     await page.getByRole('button', { name: /Linked Devices/i }).click();
     await expect(page.getByText('Active Now')).toBeVisible();

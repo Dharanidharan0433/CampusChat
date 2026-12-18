@@ -614,14 +614,17 @@ export function serializePersonalNote(
 }
 
 export function serializePersonalFolder(
-  folder: PersonalFolder & { _count?: { notes: number; resources: number } },
+  folder: PersonalFolder & { _count?: { notes: number; resources: number; children?: number } },
 ): PersonalFolderDTO {
   return {
     id: folder.id,
+    communityId: folder.communityId ?? null,
     parentId: folder.parentId,
     name: folder.name,
     color: folder.color,
-    itemCount: folder._count ? folder._count.notes + folder._count.resources : undefined,
+    itemCount: folder._count
+      ? folder._count.notes + folder._count.resources + (folder._count.children ?? 0)
+      : undefined,
     createdAt: folder.createdAt.toISOString(),
     updatedAt: folder.updatedAt.toISOString(),
   };

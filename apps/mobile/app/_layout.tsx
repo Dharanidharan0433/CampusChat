@@ -18,8 +18,9 @@ void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 25_000,
-      gcTime: 5 * 60_000,
+      staleTime: 60_000,
+      gcTime: 15 * 60_000,
+      refetchOnWindowFocus: false,
       retry: 1,
     },
   },
@@ -58,18 +59,24 @@ export default function RootLayout() {
     }
 
     let mounted = true;
-    let activeSocket: Awaited<ReturnType<typeof connectMobileSocket>> = null;
+    let cleanupSocketHandlers: (() => void) | null = null;
+    let lastResumeRefreshAt = 0;
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active' && mounted) {
         void connectMobileSocket(user.id);
-        void queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+        if (Date.now() - lastResumeRefreshAt > 60_000) {
+          lastResumeRefreshAt = Date.now();
+          void queryClient.invalidateQueries({
+            queryKey: ['mobile-conversations'],
+            refetchType: 'active',
+          });
+        }
       }
     });
 
     void connectMobileSocket(user.id).then((socket) => {
       if (!socket || !mounted) return;
-      activeSocket = socket;
 
       const onMessageNew = (payload: { message: MessageDTO; clientTempId?: string }) => {
         const convId = payload.message.conversationId;
@@ -158,6 +165,15 @@ export default function RootLayout() {
         useMobileStore.getState().setTyping(evt.conversationId, evt.userId, evt.displayName, evt.isTyping);
       };
 
+      const onContactsUpdated = () => {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-contacts'] });
+      };
+
+      const onAnnouncementSync = ({ communityId }: { communityId: string }) => {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-updates'] });
+        void queryClient.invalidateQueries({ queryKey: ['mobile-announcements', communityId] });
+      };
+
       socket.on('message:new', onMessageNew);
       socket.on('message:updated', onMessageUpdated);
       socket.on('message:deleted', onMessageDeleted);
@@ -165,10 +181,28 @@ export default function RootLayout() {
       socket.on('conversation:deleted', onConversationUpdated);
       socket.on('presence:update', onPresenceUpdate);
       socket.on('typing:update', onTypingUpdate);
-      socket.on('contacts:updated', () => {
-        void queryClient.invalidateQueries({ queryKey: ['mobile-contacts'] });
-      });
+      socket.on('contacts:updated', onContactsUpdated);
       socket.on('notification:new', onNotification);
+      socket.on('announcement:new', onAnnouncementSync);
+      socket.on('announcement:updated', onAnnouncementSync);
+      socket.on('announcement:deleted', onAnnouncementSync);
+      socket.on('announcement:read', onAnnouncementSync);
+
+      cleanupSocketHandlers = () => {
+        socket.off('message:new', onMessageNew);
+        socket.off('message:updated', onMessageUpdated);
+        socket.off('message:deleted', onMessageDeleted);
+        socket.off('conversation:updated', onConversationUpdated);
+        socket.off('conversation:deleted', onConversationUpdated);
+        socket.off('presence:update', onPresenceUpdate);
+        socket.off('typing:update', onTypingUpdate);
+        socket.off('contacts:updated', onContactsUpdated);
+        socket.off('notification:new', onNotification);
+        socket.off('announcement:new', onAnnouncementSync);
+        socket.off('announcement:updated', onAnnouncementSync);
+        socket.off('announcement:deleted', onAnnouncementSync);
+        socket.off('announcement:read', onAnnouncementSync);
+      };
     });
 
     void registerForCampusPushNotifications();
@@ -176,15 +210,7 @@ export default function RootLayout() {
     return () => {
       mounted = false;
       appStateSub.remove();
-      activeSocket?.off('message:new');
-      activeSocket?.off('message:updated');
-      activeSocket?.off('message:deleted');
-      activeSocket?.off('conversation:updated');
-      activeSocket?.off('conversation:deleted');
-      activeSocket?.off('presence:update');
-      activeSocket?.off('typing:update');
-      activeSocket?.off('contacts:updated');
-      activeSocket?.off('notification:new');
+      cleanupSocketHandlers?.();
     };
   }, [user?.id]);
 

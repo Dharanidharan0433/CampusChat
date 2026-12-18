@@ -36,17 +36,58 @@ function getCookieValue(name: string): string | null {
 }
 
 let refreshPromise: Promise<boolean> | null = null;
+let csrfPromise: Promise<string> | null = null;
+
+function sanitizeClientErrorMessage(raw: string | undefined, status: number): string {
+  if (!raw || raw === 'Validation failed') {
+    return status === 401
+      ? 'Your session has expired. Please sign in again.'
+      : status === 403
+        ? 'You do not have permission to perform this action.'
+        : `Something went wrong (${status}). Please try again.`;
+  }
+  if (/csrf|prisma|p20\d\d|sqlstate|syntax error at or near|econnrefused/i.test(raw)) {
+    return 'Session check refreshed. Please try again.';
+  }
+  return raw;
+}
+
+export async function ensureCsrfToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh) {
+    const existing = getCookieValue('mca_csrf');
+    if (existing) return existing;
+  }
+  if (!csrfPromise) {
+    csrfPromise = (async () => {
+      const res = await fetch(`${API_BASE}/api/v1/auth/csrf`, { credentials: 'include' });
+      const data = (await res.json()) as { csrfToken?: string };
+      return data.csrfToken ?? getCookieValue('mca_csrf') ?? '';
+    })().finally(() => {
+      csrfPromise = null;
+    });
+  }
+  return csrfPromise;
+}
 
 async function refreshSession(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
       try {
-        const csrf = getCookieValue('mca_csrf');
+        const csrf = getCookieValue('mca_csrf') || (await ensureCsrfToken());
         const res = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
           method: 'POST',
           credentials: 'include',
           headers: csrf ? { 'X-CSRF-Token': csrf } : {},
         });
+        if (res.status === 403) {
+          const freshCsrf = await ensureCsrfToken(true);
+          const retryRes = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: freshCsrf ? { 'X-CSRF-Token': freshCsrf } : {},
+          });
+          return retryRes.ok;
+        }
         return res.ok;
       } catch {
         return false;
@@ -58,18 +99,11 @@ async function refreshSession(): Promise<boolean> {
   return refreshPromise;
 }
 
-export async function ensureCsrfToken(): Promise<string> {
-  const existing = getCookieValue('mca_csrf');
-  if (existing) return existing;
-  const res = await fetch(`${API_BASE}/api/v1/auth/csrf`, { credentials: 'include' });
-  const data = (await res.json()) as { csrfToken: string };
-  return data.csrfToken;
-}
-
 export async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
   retryOnAuth = true,
+  retryOnCsrf = true,
 ): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
@@ -80,8 +114,8 @@ export async function apiFetch<T>(
   }
 
   if (isMutation) {
-    const csrf = getCookieValue('mca_csrf') ?? (await ensureCsrfToken());
-    headers.set('X-CSRF-Token', csrf);
+    const csrf = getCookieValue('mca_csrf') || (await ensureCsrfToken());
+    if (csrf) headers.set('X-CSRF-Token', csrf);
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
@@ -94,23 +128,34 @@ export async function apiFetch<T>(
   if (res.status === 401 && retryOnAuth && !path.startsWith('/api/v1/auth/login') && !path.startsWith('/api/v1/auth/refresh')) {
     const refreshed = await refreshSession();
     if (refreshed) {
-      return apiFetch<T>(path, init, false);
+      return apiFetch<T>(path, init, false, retryOnCsrf);
     }
   }
 
   const text = await res.text();
-  const json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  let json: Record<string, unknown>;
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    json = {};
+  }
 
   if (!res.ok) {
     const errObj = json.error as
       | { code?: string; message?: string; details?: Record<string, unknown> & { fieldErrors?: Record<string, string[]> } }
       | undefined;
+
+    if (res.status === 403 && errObj?.code === 'CSRF_TOKEN_INVALID' && retryOnCsrf && isMutation) {
+      await ensureCsrfToken(true);
+      return apiFetch<T>(path, init, retryOnAuth, false);
+    }
+
     const fieldErrors = errObj?.details?.fieldErrors ?? {};
     const firstFieldMsg = Object.values(fieldErrors).flat().find(Boolean);
     const resolvedMessage =
-      errObj?.message && errObj.message !== 'Validation failed'
-        ? errObj.message
-        : firstFieldMsg ?? `Request failed (${res.status})`;
+      firstFieldMsg && (!errObj?.message || errObj.message === 'Validation failed')
+        ? firstFieldMsg
+        : sanitizeClientErrorMessage(errObj?.message, res.status);
     throw new ApiError(res.status, errObj?.code ?? 'API_ERROR', resolvedMessage, fieldErrors, errObj?.details);
   }
 

@@ -134,23 +134,28 @@ test.describe('CampusChat V6 Consumer Experience, Contacts, Unified Attachments 
     await createSubjDlg.getByLabel(/Description/i).fill('Course notes and weekly prep');
     await createSubjDlg.getByRole('button', { name: 'Create Subject' }).click();
     await expect(page1).toHaveURL(/\/subjects\//);
-    await expect(page1.getByRole('tab')).toHaveCount(4);
+    await expect(page1.getByRole('tab')).toHaveCount(3);
 
     await page1.getByLabel('Message input').fill('Welcome to CS401 Study Hub!');
     await page1.getByLabel('Send message').click();
     await expect(page1.getByRole('main').getByText(/Welcome to CS401 Study Hub/)).toBeVisible();
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '07-subject-chat-desktop.png') });
 
-    // Materials tab: upload PDF -> test V6-DEF-01 Attachment Lifecycle (Download -> Open + Remove Download ONLY, zero simultaneous Download!)
+    // Materials tab: create folder -> enter folder -> upload PDF -> test Attachment Lifecycle (Download -> Open + Remove Download ONLY!)
     await page1.getByRole('tab', { name: 'Materials' }).click();
-    await page1.getByRole('button', { name: 'Upload Material' }).click();
+    await page1.getByLabel('New folder name').fill('Unit 1 Folder');
+    await page1.getByRole('button', { name: 'New Folder' }).click();
+    await expect(page1.getByText('Unit 1 Folder')).toBeVisible({ timeout: 8000 });
+    await page1.getByText('Unit 1 Folder').click();
+
+    await page1.getByRole('button', { name: 'Upload File' }).click();
     await page1.getByPlaceholder(/Material title/i).fill(`Algorithms Notes ${suffix}`);
     await page1.locator('input[type="file"]').setInputFiles({
       name: 'algo-notes.pdf',
       mimeType: 'application/pdf',
-      buffer: Buffer.from('%PDF-1.4\n%CampusChat V6 test PDF'),
+      buffer: Buffer.from('%PDF-1.4\n%CampusChat V9 test PDF'),
     });
-    await page1.getByRole('button', { name: 'Publish Resource' }).click();
+    await page1.getByRole('button', { name: 'Save Material' }).click();
     await expect(page1.getByText(`Algorithms Notes ${suffix}`)).toBeVisible();
 
     const dlBtn = page1.getByRole('button', { name: 'Download algo-notes.pdf' });
@@ -160,59 +165,31 @@ test.describe('CampusChat V6 Consumer Experience, Contacts, Unified Attachments 
     await expect(page1.getByRole('button', { name: 'Remove download for algo-notes.pdf' })).toBeVisible();
     await expect(page1.getByRole('button', { name: 'Download algo-notes.pdf' })).toHaveCount(0);
 
-    // Reload persistence check -> Open + Remove Download persists, still ZERO Download button
     await page1.reload();
+    await page1.getByText('Unit 1 Folder').click();
     await expect(page1.getByRole('button', { name: 'Open algo-notes.pdf' })).toBeVisible({ timeout: 10_000 });
     await expect(page1.getByRole('button', { name: 'Download algo-notes.pdf' })).toHaveCount(0);
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '08-subject-materials-desktop.png') });
 
-    // Open PDF Viewer from Open button -> Next Page -> Ask Doubt on Page 2
-    await page1.getByRole('button', { name: 'Open algo-notes.pdf' }).click();
-    await page1.getByRole('button', { name: /next page/i }).click();
-    await page1.getByRole('button', { name: /ask doubt on page/i }).click();
-
-    await expect(page1.getByText(/Linked to Page 2/i)).toBeVisible();
-    await page1.getByPlaceholder(/Question title/i).fill(`Greedy exchange proof ${suffix}`);
-    await page1.getByPlaceholder(/Topic/i).fill('Greedy');
-    await page1.getByPlaceholder(/Describe what you tried/i).fill('How do we compare optimal solution swaps?');
-    await page1.getByRole('button', { name: 'Post Question' }).click();
-    await expect(page1.getByText(`Greedy exchange proof ${suffix}`)).toBeVisible();
-    await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '09-subject-doubts-desktop.png') });
-
-    // Updates tab with category & deadline
+    // Updates tab with category & Main Updates Feed Sync
     await page1.getByRole('tab', { name: 'Updates' }).click();
     await page1.getByRole('button', { name: 'Post Update' }).click();
     await page1.getByPlaceholder('Update headline').fill(`Study Session Friday ${suffix}`);
-    await page1.getByPlaceholder(/Write exam, assignment/i).fill('Meet at Library Room 204 at 4 PM.');
+    await page1.getByPlaceholder(/Write exam, assignment/i).fill('Meet at Study Hall Room 204 at 4 PM.');
     await page1.getByRole('button', { name: 'Publish Update' }).click();
     await expect(page1.getByText(`Study Session Friday ${suffix}`)).toBeVisible();
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '09b-subject-updates-desktop.png') });
 
-    // Flashcards via contextual button
-    await page1.getByRole('button', { name: /Study \/ Flashcards/i }).click();
-    await page1.getByPlaceholder('Prompt / Term').fill('Dijkstra Complexity');
-    await page1.getByPlaceholder(/Concise answer/i).fill('O((V + E) log V)');
-    await page1.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(page1.getByText('Dijkstra Complexity')).toBeVisible();
-    await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '10-subject-revision-desktop.png') });
+    // 7. Main Updates Tab (Replaces Library in Primary Nav & Syncs Read State)
+    await page1.goto('/updates');
+    await expect(page1.getByRole('heading', { name: 'Updates' })).toBeVisible();
+    await expect(page1.getByText(`Study Session Friday ${suffix}`)).toBeVisible({ timeout: 10_000 });
+    await page1.getByRole('button', { name: 'Mark Read' }).first().click();
+    await expect(page1.getByRole('button', { name: 'Read', exact: true }).first()).toBeVisible({ timeout: 8000 });
+    await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '04-updates-desktop.png') });
 
-    // 7. Standalone Personal Library (New Folder + Create Note + Downloads)
-    await page1.goto('/library');
-    await expect(page1.getByText(`Dijkstra Weight Rule ${suffix}`)).toBeVisible();
-    await page1.getByRole('button', { name: 'New Folder' }).click();
-    await page1.getByPlaceholder(/Folder name/i).fill(`Exam Folder ${suffix}`);
-    await page1.getByRole('button', { name: 'Create Folder' }).click();
-    await expect(page1.getByText(`Exam Folder ${suffix}`)).toBeVisible();
-
-    await page1.getByRole('button', { name: 'Create Note' }).click();
-    await page1.getByPlaceholder(/Note title/i).fill(`Quick Formula Sheet ${suffix}`);
-    await page1.getByPlaceholder(/Write your concise revision summary/i).fill('Master theorem cases.');
-    await page1.getByRole('button', { name: 'Save Note' }).click();
-    await expect(page1.getByText(`Quick Formula Sheet ${suffix}`)).toBeVisible();
-    await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '04-library-desktop.png') });
-
-    // 8. 9-Category Settings Hub + Linked Devices (Zero Invalid Date!) + Appearance
-    await page1.goto('/profile');
+    // 8. 9-Category Settings Hub + Safe Legacy Archive Access + Linked Devices + Appearance
+    await page1.goto('/settings');
     await page1.getByRole('button', { name: /Linked Devices/i }).click();
     await expect(page1.getByText('Current Device')).toBeVisible({ timeout: 10_000 });
     await expect(page1.getByText('Active Now')).toBeVisible();
@@ -224,10 +201,15 @@ test.describe('CampusChat V6 Consumer Experience, Contacts, Unified Attachments 
     await page1.getByRole('button', { name: /Dark Mode/i }).click();
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '12-dark-profile-desktop.png') });
 
-    // 9. Mobile Viewport (375x812) Bottom 4-Tab Shell
+    // 9. Mobile Viewport (375x812) Bottom 4-Tab Shell: Chats, Subjects, Updates, Settings
     await page1.setViewportSize({ width: 375, height: 812 });
     await page1.goto('/chats');
-    await expect(page1.getByRole('navigation', { name: 'Mobile bottom navigation' })).toBeVisible();
+    const mobileNav = page1.getByRole('navigation', { name: 'Mobile bottom navigation' });
+    await expect(mobileNav).toBeVisible();
+    await expect(mobileNav.getByRole('link', { name: 'Chats' })).toBeVisible();
+    await expect(mobileNav.getByRole('link', { name: 'Subjects' })).toBeVisible();
+    await expect(mobileNav.getByRole('link', { name: 'Updates' })).toBeVisible();
+    await expect(mobileNav.getByRole('link', { name: 'Settings' })).toBeVisible();
     await assertNoHorizontalOverflow(page1);
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '13-mobile-chats.png') });
 
@@ -236,9 +218,9 @@ test.describe('CampusChat V6 Consumer Experience, Contacts, Unified Attachments 
     await assertNoHorizontalOverflow(page1);
     await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '14-mobile-subjects.png') });
 
-    await page1.goto('/library');
+    await page1.goto('/updates');
     await assertNoHorizontalOverflow(page1);
-    await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '15-mobile-library.png') });
+    await page1.screenshot({ path: path.join(SCREENSHOT_DIR, '15-mobile-updates.png') });
 
     expect(pageErrors).toEqual([]);
     await ctx1.close();

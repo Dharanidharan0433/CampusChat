@@ -6,12 +6,12 @@ import {
   BookOpen,
   Calendar,
   CheckCheck,
-  Library,
+  Megaphone,
   MessageSquare,
   Moon,
   Search,
+  Settings,
   Sun,
-  User,
   Users,
 } from 'lucide-react';
 import type { MessageDTO, NotificationDTO, PollDTO } from '@mca/shared';
@@ -24,8 +24,8 @@ import { Avatar, CampusChatLogo } from './ui';
 const PRIMARY_TABS = [
   { to: '/chats', label: 'Chats', icon: MessageSquare },
   { to: '/subjects', label: 'Subjects', icon: BookOpen },
-  { to: '/library', label: 'Library', icon: Library },
-  { to: '/profile', label: 'Profile', icon: User },
+  { to: '/updates', label: 'Updates', icon: Megaphone },
+  { to: '/settings', label: 'Settings', icon: Settings },
 ] as const;
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -308,6 +308,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       void queryClient.invalidateQueries({ queryKey: ['users'] });
     };
 
+    const onAnnouncementSync = ({ communityId }: { communityId: string }) => {
+      void queryClient.invalidateQueries({ queryKey: ['updates'] });
+      void queryClient.invalidateQueries({ queryKey: ['subject-announcements', communityId] });
+    };
+
     const onConnect = () => {
       void queryClient.invalidateQueries({ queryKey: ['conversations'] });
       void queryClient.invalidateQueries({ queryKey: ['communities'] });
@@ -362,6 +367,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     socket.on('contacts:updated', onContactsUpdated);
     socket.on('conversation:cleared', onConversationCleared);
     socket.on('conversation:deleted', onConversationDeleted);
+    socket.on('announcement:new', onAnnouncementSync);
+    socket.on('announcement:updated', onAnnouncementSync);
+    socket.on('announcement:deleted', onAnnouncementSync);
+    socket.on('announcement:read', onAnnouncementSync);
 
     return () => {
       socket.off('connect', onConnect);
@@ -379,6 +388,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       socket.off('contacts:updated', onContactsUpdated);
       socket.off('conversation:cleared', onConversationCleared);
       socket.off('conversation:deleted', onConversationDeleted);
+      socket.off('announcement:new', onAnnouncementSync);
+      socket.off('announcement:updated', onAnnouncementSync);
+      socket.off('announcement:deleted', onAnnouncementSync);
+      socket.off('announcement:read', onAnnouncementSync);
     };
   }, [user, queryClient, setTyping, setUserPresence]);
 
@@ -550,8 +563,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
 
           <Link
-            to="/profile"
-            aria-label="Open profile"
+            to="/settings"
+            aria-label="Open settings"
             className="hidden sm:flex min-h-[44px] items-center gap-2 pl-1.5 pr-2 py-1 rounded-lg hover:bg-[var(--bg-subtle)] transition"
           >
             <Avatar name={user?.displayName ?? 'User'} src={user?.avatarUrl} size="sm" online={user?.showOnlineStatus} />

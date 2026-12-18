@@ -9,6 +9,7 @@ import { prisma } from '../lib/prisma.js';
 import { publicUserSelect, serializeSubjectAnnouncement } from '../lib/serializers.js';
 import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import { recordAuditLog } from '../services/audit.js';
+import { getSocketServer } from '../services/messaging.js';
 import { dispatchNotifications } from '../services/notifications.js';
 import {
   assertCommunityMember,
@@ -33,6 +34,9 @@ const announcementInclude = {
 announcementsRouter.get('/', async (req, res) => {
   const userId = req.user!.id;
   const communityId = req.query.communityId ? String(req.query.communityId) : undefined;
+  const filter = req.query.filter === 'unread' ? 'unread' : 'all';
+  const category = req.query.category ? String(req.query.category) : undefined;
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 80) || 80, 1), 120);
 
   const memberships = await prisma.communityMember.findMany({
     where: { userId, status: 'ACTIVE', ...(communityId ? { communityId } : {}) },
@@ -48,23 +52,32 @@ announcementsRouter.get('/', async (req, res) => {
 
   const items = commIds.length
     ? await prisma.subjectAnnouncement.findMany({
-        where: { communityId: { in: commIds } },
-        orderBy: [{ isPinned: 'desc' }, { publishedAt: 'desc' }],
-        take: 60,
+        where: {
+          communityId: { in: commIds },
+          ...(category ? { announcementType: category as never } : {}),
+        },
+        orderBy: communityId ? [{ isPinned: 'desc' }, { publishedAt: 'desc' }] : [{ publishedAt: 'desc' }],
+        take: limit,
         include: announcementInclude,
       })
     : [];
 
-  const filtered = items.filter((a) => {
-    const role = roleByComm.get(a.communityId);
-    if (a.targetAudience === 'FACULTY_MODS') {
-      return Boolean(role && COMMUNITY_MANAGER_ROLES.includes(role));
-    }
-    return true;
-  });
+  const visible = items
+    .filter((a) => {
+      const role = roleByComm.get(a.communityId);
+      if (a.targetAudience === 'FACULTY_MODS') {
+        return Boolean(role && COMMUNITY_MANAGER_ROLES.includes(role));
+      }
+      return true;
+    })
+    .map((a) => serializeSubjectAnnouncement(a, userId));
+
+  const unreadCount = visible.filter((a) => !a.isRead).length;
+  const announcements = filter === 'unread' ? visible.filter((a) => !a.isRead) : visible;
 
   res.json({
-    announcements: filtered.map((a) => serializeSubjectAnnouncement(a, userId)),
+    announcements,
+    unreadCount,
   });
 });
 
@@ -153,9 +166,20 @@ announcementsRouter.post('/subjects/:communityId', async (req, res) => {
     type: 'ANNOUNCEMENT',
     title: `${comm.name}: ${created.title}`,
     body: created.content.slice(0, 140),
-    linkUrl: `/subjects/${communityId}?tab=announcements`,
+    linkUrl: `/subjects/${communityId}?tab=updates`,
     dedupKey: `ann:${created.id}`,
   });
+
+  const io = getSocketServer();
+  if (io) {
+    const recipientRoomIds = new Set([userId, ...members.map((m) => m.userId)]);
+    for (const uid of recipientRoomIds) {
+      io.to(`user:${uid}`).emit('announcement:new', {
+        communityId,
+        announcement: serializeSubjectAnnouncement(created, uid),
+      });
+    }
+  }
 
   res.status(201).json({ announcement: serializeSubjectAnnouncement(created, userId) });
 });
@@ -206,7 +230,22 @@ announcementsRouter.patch('/:id', async (req, res) => {
     ipAddress: req.ip ?? null,
   });
 
-  res.json({ announcement: serializeSubjectAnnouncement(updated, userId) });
+  const serializedUpdated = serializeSubjectAnnouncement(updated, userId);
+  const io = getSocketServer();
+  if (io) {
+    const activeMembers = await prisma.communityMember.findMany({
+      where: { communityId: existing.communityId, status: 'ACTIVE' },
+      select: { userId: true },
+    });
+    for (const m of activeMembers) {
+      io.to(`user:${m.userId}`).emit('announcement:updated', {
+        communityId: existing.communityId,
+        announcement: serializeSubjectAnnouncement(updated, m.userId),
+      });
+    }
+  }
+
+  res.json({ announcement: serializedUpdated });
 });
 
 announcementsRouter.delete('/:id', async (req, res) => {
@@ -222,6 +261,10 @@ announcementsRouter.delete('/:id', async (req, res) => {
     throw new ForbiddenError('You do not have permission to delete this announcement');
   }
 
+  const activeMembers = await prisma.communityMember.findMany({
+    where: { communityId: existing.communityId, status: 'ACTIVE' },
+    select: { userId: true },
+  });
   await prisma.subjectAnnouncement.delete({ where: { id: existing.id } });
   await recordAuditLog({
     actorId: userId,
@@ -232,6 +275,16 @@ announcementsRouter.delete('/:id', async (req, res) => {
     targetId: existing.id,
     ipAddress: req.ip ?? null,
   });
+
+  const io = getSocketServer();
+  if (io) {
+    for (const m of activeMembers) {
+      io.to(`user:${m.userId}`).emit('announcement:deleted', {
+        communityId: existing.communityId,
+        announcementId: existing.id,
+      });
+    }
+  }
 
   res.json({ ok: true });
 });
@@ -248,7 +301,36 @@ announcementsRouter.post('/:id/read', async (req, res) => {
     update: {},
   });
 
-  res.json({ ok: true });
+  const io = getSocketServer();
+  io?.to(`user:${userId}`).emit('announcement:read', {
+    communityId: existing.communityId,
+    announcementId: existing.id,
+    userId,
+    isRead: true,
+  });
+
+  res.json({ ok: true, isRead: true });
+});
+
+announcementsRouter.delete('/:id/read', async (req, res) => {
+  const userId = req.user!.id;
+  const existing = await prisma.subjectAnnouncement.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw new NotFoundError('Announcement not found');
+  await assertCommunityMember(userId, existing.communityId);
+
+  await prisma.announcementRead.deleteMany({
+    where: { announcementId: existing.id, userId },
+  });
+
+  const io = getSocketServer();
+  io?.to(`user:${userId}`).emit('announcement:read', {
+    communityId: existing.communityId,
+    announcementId: existing.id,
+    userId,
+    isRead: false,
+  });
+
+  res.json({ ok: true, isRead: false });
 });
 
 announcementsRouter.post('/:id/replies', async (req, res) => {

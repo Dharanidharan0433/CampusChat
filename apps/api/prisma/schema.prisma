@@ -391,6 +391,7 @@ model Community {
   reports        Report[]
   auditLogs      AuditLog[]
   inviteLinks    CommunityInvite[]
+  folders        PersonalFolder[]
 
   @@index([visibility, category])
   @@index([subjectKind, institutionId])
@@ -1387,21 +1388,24 @@ model ContactInvite {
 }
 
 model PersonalFolder {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @db.Uuid
-  parentId  String?  @db.Uuid
-  name      String
-  color     String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  communityId String?  @db.Uuid
+  parentId    String?  @db.Uuid
+  name        String
+  color       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  community Community?       @relation(fields: [communityId], references: [id], onDelete: Cascade)
   parent    PersonalFolder?  @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
   children  PersonalFolder[] @relation("FolderHierarchy")
   notes     PersonalNote[]
   resources StudyResource[]
 
   @@index([userId, parentId])
+  @@index([communityId, parentId])
 }
 
 model RevisionChecklist {

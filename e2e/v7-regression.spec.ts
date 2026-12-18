@@ -84,6 +84,7 @@ test.describe('CampusChat V7 Production Regression Suite', () => {
     await input.press('Enter');
     const msgBubble = page1.getByRole('main').getByText(`Architecture check ${suffix}`);
     await expect(msgBubble).toBeVisible({ timeout: 10_000 });
+    await expect(page1.getByRole('button', { name: 'Message actions' }).last()).toBeVisible({ timeout: 10_000 });
 
     // Hover action strip must NOT be rendered inline; academic role pill must NOT appear
     await expect(page1.getByText('STUDENT')).toHaveCount(0);

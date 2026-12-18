@@ -848,10 +848,18 @@ export default function SettingsScreen() {
               </View>
 
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Device Downloads</Text>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 17 }}>Device Downloads &amp; Archive</Text>
                 <Text style={{ color: colors.muted, fontSize: 14 }}>
                   {downloads.length} file(s) · {Math.max(0, Math.round(localDownloadBytes / 1024))} KB stored offline on this phone
                 </Text>
+                <Pressable
+                  onPress={() => router.push('/(tabs)/library')}
+                  style={[styles.rowBtn, { borderColor: colors.border }]}
+                >
+                  <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>
+                    View Archived Notes &amp; Downloads
+                  </Text>
+                </Pressable>
                 <Pressable
                   onPress={() => {
                     Alert.alert('Remove Offline Files', 'Delete all locally downloaded files from device storage?', [

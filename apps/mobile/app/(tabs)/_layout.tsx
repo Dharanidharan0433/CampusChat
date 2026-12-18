@@ -50,10 +50,17 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="updates"
+        options={{
+          title: 'Updates',
+          tabBarIcon: ({ color, size }) => <Ionicons name="megaphone-outline" size={size} color={String(color)} />,
+        }}
+      />
+      <Tabs.Screen
         name="library"
         options={{
-          title: 'Library',
-          tabBarIcon: ({ color, size }) => <Ionicons name="library-outline" size={size} color={String(color)} />,
+          href: null,
+          title: 'Archived Notes & Files',
         }}
       />
       <Tabs.Screen

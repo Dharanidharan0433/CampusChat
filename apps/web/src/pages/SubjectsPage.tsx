@@ -6,36 +6,30 @@ import {
   BookOpen,
   Bookmark,
   Calendar,
-  CheckCircle2,
-  Circle,
-  Copy,
+  ChevronRight,
   FileText,
-  GraduationCap,
-  HelpCircle,
-  Layers,
-  Lightbulb,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Info,
   Megaphone,
   MessageSquare,
+  Paperclip,
   Pencil,
   Plus,
   Search,
-  Sparkles,
   ThumbsUp,
   Trash2,
   Upload,
   UserPlus,
-  Users,
   X,
 } from 'lucide-react';
 import type {
-  AcademicEventDTO,
-  AcademicQuestionDTO,
   AnnouncementAudience,
   AnnouncementCategory,
   CommunityDTO,
   ContactDTO,
-  FlashcardDTO,
-  KnowledgeCardDTO,
+  PersonalFolderDTO,
   PublicUserDTO,
   ResourceCategory,
   StudyResourceDTO,
@@ -45,26 +39,12 @@ import type {
 import { AttachmentCard } from '../components/AttachmentCard';
 import { CreateCommunityModal } from '../components/CommunityModals';
 import { PdfViewerModal } from '../components/PdfViewerModal';
-import { EmptyState, ErrorBanner, Skeleton } from '../components/ui';
+import { Avatar, EmptyState, ErrorBanner, Skeleton } from '../components/ui';
 import { apiFetch, ApiError, uploadFileAttachment } from '../lib/api';
 import { useAppStore } from '../stores/useAppStore';
 import { MessagesWorkspace } from './MessagesWorkspace';
 
-type SubjectTab = 'chat' | 'resources' | 'announcements' | 'doubts' | 'revision';
-
-interface RevisionResponse {
-  units: SubjectUnitDTO[];
-  progressSummary: {
-    completedUnits: number;
-    totalUnits: number;
-    percentComplete: number;
-  };
-  knowledgeCards: KnowledgeCardDTO[];
-  examResources: StudyResourceDTO[];
-  unresolvedDoubts: AcademicQuestionDTO[];
-  flashcards: FlashcardDTO[];
-  deadlines: AcademicEventDTO[];
-}
+type SubjectTab = 'chat' | 'resources' | 'updates';
 
 const RESOURCE_CATEGORIES: Array<{ value: ResourceCategory; label: string }> = [
   { value: 'NOTES', label: 'Notes' },
@@ -84,7 +64,13 @@ export function SubjectsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const activeTab = (searchParams.get('tab') as SubjectTab | null) ?? 'chat';
+  const rawTab = searchParams.get('tab');
+  const activeTab: SubjectTab =
+    rawTab === 'resources'
+      ? 'resources'
+      : rawTab === 'updates' || rawTab === 'announcements'
+        ? 'updates'
+        : 'chat';
 
   const communitiesQuery = useQuery({
     queryKey: ['communities'],
@@ -204,11 +190,11 @@ function SubjectDirectory({
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState('');
-  const [inviteCode, setInviteCode] = useState(searchParams.get('join') ?? '');
-  const [inviteError, setInviteError] = useState<string | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+
+  const deepJoinCode = searchParams.get('join') ?? '';
 
   const filtered = communities.filter((c) => {
     const q = search.trim().toLowerCase();
@@ -223,20 +209,17 @@ function SubjectDirectory({
   const mySubjects = filtered.filter((c) => Boolean(c.myRole));
   const discoverSubjects = filtered.filter((c) => !c.myRole);
 
-  async function handleJoinByCode(e: FormEvent) {
-    e.preventDefault();
-    setInviteError(null);
-    if (!inviteCode.trim()) return;
+  async function handleJoinLink(code: string) {
+    setJoinError(null);
     try {
       const res = await apiFetch<{ community: CommunityDTO }>('/api/v1/communities/join-by-code', {
         method: 'POST',
-        body: JSON.stringify({ inviteCode: inviteCode.trim() }),
+        body: JSON.stringify({ inviteCode: code.trim() }),
       });
-      setInviteCode('');
       await queryClient.invalidateQueries({ queryKey: ['communities'] });
       onOpenSubject(res.community.id);
     } catch (err) {
-      setInviteError(err instanceof ApiError ? err.message : 'Invalid invite code');
+      setJoinError(err instanceof ApiError ? err.message : 'Unable to accept invite');
     }
   }
 
@@ -245,9 +228,9 @@ function SubjectDirectory({
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold tracking-tight">Subjects & Workspaces</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Each subject combines unit-wise resources, structured doubts, live discussion, and exam revision.
+            <h1 className="text-xl font-bold tracking-tight">Subjects</h1>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Subject spaces with real-time chat, organized material folders, and updates.
             </p>
           </div>
           <button
@@ -259,35 +242,31 @@ function SubjectDirectory({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search subjects by name, code, or department..."
-              aria-label="Search subjects"
-              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-9 pr-3 py-2 text-sm"
-            />
-          </div>
-
-          <form onSubmit={handleJoinByCode} className="flex gap-2">
-            <input
-              value={inviteCode}
-              onChange={(e) => setInviteCode(e.target.value)}
-              placeholder="Join with invite code (e.g. CS301FALL)"
-              aria-label="Subject invite code"
-              className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-sm"
-            />
+        {deepJoinCode && (
+          <div className="surface-panel rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 border-[#2563EB]/40">
+            <div className="text-sm">
+              You have a subject invite ready to accept.
+            </div>
             <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold"
+              type="button"
+              onClick={() => void handleJoinLink(deepJoinCode)}
+              className="px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
             >
-              Join
+              Accept Invite
             </button>
-          </form>
+          </div>
+        )}
+
+        <div className="relative max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search subjects..."
+            aria-label="Search subjects"
+            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-9 pr-3 py-2.5 text-sm"
+          />
         </div>
-        {inviteError && <ErrorBanner message={inviteError} />}
         {joinError && <ErrorBanner message={joinError} />}
 
         {error ? (
@@ -307,7 +286,7 @@ function SubjectDirectory({
                 <EmptyState
                   icon={<BookOpen className="w-6 h-6" />}
                   title="No subjects joined yet"
-                  description="Join a public subject below, enter an invite code, or create your own subject hub."
+                  description="Join a subject below, accept an invite link, or create your own subject."
                 />
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -434,12 +413,6 @@ function SubjectWorkspace({
   const isManager = Boolean(subject.myRole && ['OWNER', 'ADMIN', 'MODERATOR'].includes(subject.myRole));
 
   const [viewerResource, setViewerResource] = useState<StudyResourceDTO | null>(null);
-  const [doubtPrefill, setDoubtPrefill] = useState<{
-    resourceId?: string;
-    unitId?: string;
-    pageNumber?: number;
-  } | null>(null);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [showAddMembersModal, setShowAddMembersModal] = useState(false);
   const [memberPickerSearch, setMemberPickerSearch] = useState('');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
@@ -489,19 +462,10 @@ function SubjectWorkspace({
   const resourcesQuery = useQuery({
     queryKey: ['resources', subject.id],
     queryFn: () =>
-      apiFetch<{ resources: StudyResourceDTO[] }>(
+      apiFetch<{ resources: StudyResourceDTO[]; folders?: PersonalFolderDTO[] }>(
         `/api/v1/resources?communityId=${encodeURIComponent(subject.id)}`,
       ),
-    enabled: activeTab === 'resources' || activeTab === 'doubts',
-  });
-
-  const doubtsQuery = useQuery({
-    queryKey: ['doubts', subject.id],
-    queryFn: () =>
-      apiFetch<{ questions: AcademicQuestionDTO[] }>(
-        `/api/v1/doubts?communityId=${encodeURIComponent(subject.id)}`,
-      ),
-    enabled: activeTab === 'doubts',
+    enabled: activeTab === 'resources',
   });
 
   const announcementsQuery = useQuery({
@@ -510,25 +474,18 @@ function SubjectWorkspace({
       apiFetch<{ announcements: SubjectAnnouncementDTO[] }>(
         `/api/v1/announcements?communityId=${encodeURIComponent(subject.id)}`,
       ),
-    enabled: activeTab === 'announcements',
+    enabled: activeTab === 'updates',
   });
 
-  const revisionQuery = useQuery({
-    queryKey: ['revision', subject.id],
-    queryFn: () => apiFetch<RevisionResponse>(`/api/v1/communities/${subject.id}/revision`),
-    enabled: activeTab === 'revision',
-  });
-
-  const tabs: Array<{ id: Exclude<SubjectTab, 'revision'>; label: string; icon: ReactNode }> = [
+  const tabs: Array<{ id: SubjectTab; label: string; icon: ReactNode }> = [
     { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'resources', label: 'Materials', icon: <FileText className="w-4 h-4" /> },
-    { id: 'announcements', label: 'Updates', icon: <Megaphone className="w-4 h-4" /> },
-    { id: 'doubts', label: 'Doubts', icon: <HelpCircle className="w-4 h-4" /> },
+    { id: 'updates', label: 'Updates', icon: <Megaphone className="w-4 h-4" /> },
   ];
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      {/* Compact Mobile-First Subject Header */}
+      {/* Compact Subject Header */}
       <header className="px-3 sm:px-5 pt-3 pb-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)] shrink-0 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -539,37 +496,35 @@ function SubjectWorkspace({
             >
               <ArrowLeft className="w-4 h-4" />
             </Link>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h1 className="font-bold text-base sm:text-lg truncate">{subject.name}</h1>
-                {subject.subjectCode && (
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-300 shrink-0">
-                    {subject.subjectCode}
-                  </span>
-                )}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTab !== 'chat') onSelectTab('chat');
+                setDetailsOpen(true);
+              }}
+              className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-85 transition"
+              title="Open Subject Info"
+            >
+              <Avatar name={subject.name} src={subject.iconUrl} size="sm" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h1 className="font-bold text-base sm:text-lg truncate">{subject.name}</h1>
+                  {subject.subjectCode && (
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-300 shrink-0">
+                      {subject.subjectCode}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[var(--text-muted)] truncate">
+                  {[subject.department, subject.semester, `${subject.memberCount} members`]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
               </div>
-              <p className="text-xs text-[var(--text-muted)] truncate">
-                {[subject.department, subject.semester, `${subject.memberCount} members`]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-            </div>
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onSelectTab(activeTab === 'revision' ? 'chat' : 'revision')}
-              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
-                activeTab === 'revision'
-                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                  : 'border-[var(--border-color)] hover:bg-[var(--bg-subtle)]'
-              }`}
-              title="Open Revision & Flashcards"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Study / Flashcards</span>
-            </button>
             {isManager && (
               <button
                 type="button"
@@ -585,7 +540,7 @@ function SubjectWorkspace({
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>Add Members</span>
+                <span className="hidden sm:inline">Add Members</span>
               </button>
             )}
             <button
@@ -598,30 +553,14 @@ function SubjectWorkspace({
               title="Subject Info"
               className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
             >
-              <Users className="w-3.5 h-3.5" />
+              <Info className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Subject Info</span>
             </button>
-            {subject.inviteCode && (
-              <button
-                type="button"
-                onClick={() => {
-                  const inviteLink = `${window.location.origin}/subjects?join=${encodeURIComponent(subject.inviteCode!)}`;
-                  void navigator.clipboard?.writeText(inviteLink);
-                  setCopiedCode(true);
-                  setTimeout(() => setCopiedCode(false), 1800);
-                }}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)] shrink-0"
-                title={`Copy invite link (${subject.inviteCode})`}
-              >
-                <Copy className="w-3 h-3" />
-                {copiedCode ? 'Copied Link!' : 'Invite Link'}
-              </button>
-            )}
           </div>
         </div>
 
-        {/* 4 Primary Subject Tabs */}
-        <div className="grid grid-cols-4 gap-1 bg-[var(--bg-subtle)] p-1 rounded-xl max-w-2xl" role="tablist">
+        {/* 3 Primary Subject Tabs */}
+        <div className="grid grid-cols-3 gap-1 bg-[var(--bg-subtle)] p-1 rounded-xl max-w-xl" role="tablist">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -657,6 +596,7 @@ function SubjectWorkspace({
           isManager={isManager}
           currentUserId={user?.id}
           resources={resourcesQuery.data?.resources ?? []}
+          folders={resourcesQuery.data?.folders ?? []}
           isLoading={resourcesQuery.isLoading}
           onOpenViewer={(res) => setViewerResource(res)}
           onChanged={() => {
@@ -666,50 +606,17 @@ function SubjectWorkspace({
         />
       )}
 
-      {activeTab === 'announcements' && (
+      {activeTab === 'updates' && (
         <SubjectAnnouncementsTab
           subject={subject}
           isManager={isManager}
+          currentUserId={user?.id}
           announcements={announcementsQuery.data?.announcements ?? []}
           isLoading={announcementsQuery.isLoading}
           onChanged={() => {
             void queryClient.invalidateQueries({ queryKey: ['subject-announcements', subject.id] });
+            void queryClient.invalidateQueries({ queryKey: ['updates'] });
             void queryClient.invalidateQueries({ queryKey: ['catchup'] });
-          }}
-        />
-      )}
-
-      {activeTab === 'doubts' && (
-        <SubjectDoubtsTab
-          key={doubtPrefill ? `${doubtPrefill.resourceId ?? ''}-${doubtPrefill.pageNumber ?? ''}` : 'default'}
-          subject={subject}
-          units={units}
-          resources={resourcesQuery.data?.resources ?? []}
-          questions={doubtsQuery.data?.questions ?? []}
-          isLoading={doubtsQuery.isLoading}
-          isManager={isManager}
-          currentUserId={user?.id}
-          prefill={doubtPrefill}
-          onClearPrefill={() => setDoubtPrefill(null)}
-          onChanged={() => {
-            void queryClient.invalidateQueries({ queryKey: ['doubts', subject.id] });
-            void queryClient.invalidateQueries({ queryKey: ['revision', subject.id] });
-            void queryClient.invalidateQueries({ queryKey: ['library'] });
-          }}
-        />
-      )}
-
-      {activeTab === 'revision' && (
-        <SubjectRevisionTab
-          subject={subject}
-          revision={revisionQuery.data}
-          isLoading={revisionQuery.isLoading}
-          currentUserId={user?.id}
-          isManager={isManager}
-          onOpenViewer={(res) => setViewerResource(res)}
-          onChanged={() => {
-            void queryClient.invalidateQueries({ queryKey: ['revision', subject.id] });
-            void queryClient.invalidateQueries({ queryKey: ['communities'] });
           }}
         />
       )}
@@ -718,15 +625,6 @@ function SubjectWorkspace({
         <PdfViewerModal
           resource={viewerResource}
           onClose={() => setViewerResource(null)}
-          onAskDoubtAtPage={(resource, page) => {
-            setViewerResource(null);
-            setDoubtPrefill({
-              resourceId: resource.id,
-              unitId: resource.unitId ?? undefined,
-              pageNumber: page,
-            });
-            onSelectTab('doubts');
-          }}
         />
       )}
 
@@ -852,6 +750,7 @@ function SubjectResourcesTab({
   isManager,
   currentUserId,
   resources,
+  folders,
   isLoading,
   onOpenViewer,
   onChanged,
@@ -861,19 +760,25 @@ function SubjectResourcesTab({
   isManager: boolean;
   currentUserId?: string;
   resources: StudyResourceDTO[];
+  folders: PersonalFolderDTO[];
   isLoading: boolean;
   onOpenViewer: (r: StudyResourceDTO) => void;
   onChanged: () => void;
 }) {
-  const [selectedUnit, setSelectedUnit] = useState<string>('ALL');
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
-  const [newUnitTitle, setNewUnitTitle] = useState('');
   const [showUpload, setShowUpload] = useState(false);
+
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [editFolderName, setEditFolderName] = useState('');
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<ResourceCategory>('NOTES');
-  const [unitId, setUnitId] = useState<string>(units[0]?.id ?? '');
+  const [unitId, setUnitId] = useState<string>('');
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [publishingResource, setPublishingResource] = useState(false);
@@ -883,13 +788,42 @@ function SubjectResourcesTab({
   const [error, setError] = useState<string | null>(null);
   const [editingResId, setEditingResId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
-  const [editUnitId, setEditUnitId] = useState('');
+  const [editFolderId, setEditFolderId] = useState<string>('');
+
+  const folderById = new Map(folders.map((f) => [f.id, f]));
+  const breadcrumbs: PersonalFolderDTO[] = [];
+  let cursor: string | null = activeFolderId;
+  while (cursor) {
+    const f = folderById.get(cursor);
+    if (!f) break;
+    breadcrumbs.unshift(f);
+    cursor = f.parentId ?? null;
+  }
+
+  const q = searchText.trim().toLowerCase();
+  const visibleFolders = folders.filter((f) => {
+    if (q) return f.name.toLowerCase().includes(q);
+    return (f.parentId ?? null) === activeFolderId;
+  });
 
   const filtered = resources.filter((r) => {
-    if (selectedUnit !== 'ALL' && r.unitId !== selectedUnit) return false;
+    if (!q && (r.folderId ?? null) !== activeFolderId) return false;
     if (selectedCat !== 'ALL' && r.category !== selectedCat) return false;
+    if (q) {
+      return (
+        r.title.toLowerCase().includes(q) ||
+        r.attachment.originalName.toLowerCase().includes(q) ||
+        (r.description ?? '').toLowerCase().includes(q)
+      );
+    }
     return true;
   });
+
+  function formatBytes(bytes: number) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
 
   async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -912,11 +846,34 @@ function SubjectResourcesTab({
     }
   }
 
+  async function handleCreateFolder(e: FormEvent) {
+    e.preventDefault();
+    if (!newFolderName.trim() || creatingFolder) return;
+    setError(null);
+    setCreatingFolder(true);
+    try {
+      await apiFetch('/api/v1/resources/folders', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newFolderName.trim(),
+          communityId: subject.id,
+          parentId: activeFolderId,
+        }),
+      });
+      setNewFolderName('');
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not create folder');
+    } finally {
+      setCreatingFolder(false);
+    }
+  }
+
   async function handleCreateResource(e: FormEvent) {
     e.preventDefault();
     if (publishingResource) return;
     if (!attachmentId) {
-      setError('Please upload a file first.');
+      setError('Please select and upload a file first.');
       return;
     }
     setError(null);
@@ -929,17 +886,18 @@ function SubjectResourcesTab({
       }>('/api/v1/resources', {
         method: 'POST',
         body: JSON.stringify({
-          title,
+          title: title.trim(),
           description: description.trim() || undefined,
           category,
           communityId: subject.id,
           unitId: unitId || null,
+          folderId: activeFolderId,
           attachmentId,
         }),
       });
       if (res.duplicateWarning) {
         setDupNotice(
-          `Duplicate file detected: identical content to "${res.duplicateWarning.existingTitle}". Consider using "New Version" on existing materials instead.`,
+          `Duplicate file detected: identical content to "${res.duplicateWarning.existingTitle}".`,
         );
       }
       setTitle('');
@@ -950,69 +908,99 @@ function SubjectResourcesTab({
       setShowUpload(false);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not publish study material');
+      setError(err instanceof ApiError ? err.message : 'Could not upload study material');
     } finally {
       setPublishingResource(false);
     }
   }
 
-  async function handleAddUnit(e: FormEvent) {
-    e.preventDefault();
-    if (!newUnitTitle.trim()) return;
-    await apiFetch(`/api/v1/communities/${subject.id}/units`, {
-      method: 'POST',
-      body: JSON.stringify({ title: newUnitTitle.trim(), orderIndex: units.length + 1 }),
-    });
-    setNewUnitTitle('');
-    onChanged();
-  }
-
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-      <div className="max-w-5xl mx-auto space-y-5">
+      <div className="max-w-5xl mx-auto space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-bold text-base">Unit-wise Study Materials</h2>
-            <p className="text-xs text-slate-500">
-              Open PDFs directly in the reader to track resume page and ask page-linked doubts.
+            <h2 className="font-bold text-base">Materials &amp; Folders</h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Organize lecture notes, slides, and question papers inside folders.
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowUpload((s) => !s)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
           >
-            <Upload className="w-3.5 h-3.5" /> {showUpload ? 'Close Upload' : 'Upload Material'}
+            <Upload className="w-3.5 h-3.5" /> {showUpload ? 'Close Upload' : 'Upload File'}
           </button>
         </div>
 
-        {/* Unit Filter Strip */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Breadcrumb Navigation */}
+        <nav aria-label="Folder breadcrumbs" className="flex flex-wrap items-center gap-1 text-xs font-semibold">
           <button
             type="button"
-            onClick={() => setSelectedUnit('ALL')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${
-              selectedUnit === 'ALL'
-                ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                : 'surface-panel text-slate-600 dark:text-slate-300'
+            onClick={() => setActiveFolderId(null)}
+            className={`px-2 py-1 rounded-lg transition ${
+              activeFolderId === null
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-300'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
             }`}
           >
-            All Units ({resources.length})
+            Materials Root
           </button>
-          {units.map((u) => (
-            <button
-              key={u.id}
-              type="button"
-              onClick={() => setSelectedUnit(u.id)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${
-                selectedUnit === u.id
-                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                  : 'surface-panel text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {u.title}
-            </button>
+          {breadcrumbs.map((crumb, idx) => (
+            <div key={crumb.id} className="inline-flex items-center gap-1">
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <button
+                type="button"
+                onClick={() => setActiveFolderId(crumb.id)}
+                className={`px-2 py-1 rounded-lg transition ${
+                  idx === breadcrumbs.length - 1
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-300'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
+                }`}
+              >
+                {crumb.name}
+              </button>
+            </div>
           ))}
+          {activeFolderId && (
+            <button
+              type="button"
+              onClick={() => setActiveFolderId(folderById.get(activeFolderId)?.parentId ?? null)}
+              className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-color)] hover:bg-[var(--bg-subtle)]"
+            >
+              <ArrowLeft className="w-3 h-3" /> Back
+            </button>
+          )}
+        </nav>
+
+        {/* Search + Create Folder */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Search folders or files..."
+              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-9 pr-3 py-2 text-xs"
+            />
+          </div>
+          <form onSubmit={handleCreateFolder} className="flex gap-2">
+            <input
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder={activeFolderId ? 'New subfolder name...' : 'New folder name (e.g. Unit 1 Notes)'}
+              aria-label="New folder name"
+              className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={!newFolderName.trim() || creatingFolder}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              {creatingFolder ? 'Adding...' : 'New Folder'}
+            </button>
+          </form>
         </div>
 
         {/* Category Filter Strip */}
@@ -1044,34 +1032,19 @@ function SubjectResourcesTab({
           ))}
         </div>
 
-        {isManager && (
-          <form onSubmit={handleAddUnit} className="flex gap-2 max-w-md">
-            <input
-              value={newUnitTitle}
-              onChange={(e) => setNewUnitTitle(e.target.value)}
-              placeholder="Add syllabus unit (e.g. Unit 2: Graph Algorithms)"
-              className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
-            />
-            <button
-              type="submit"
-              className="px-3 py-1.5 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-            >
-              + Unit
-            </button>
-          </form>
-        )}
-
         {error && <ErrorBanner message={error} />}
 
         {showUpload && (
           <form onSubmit={handleCreateResource} className="surface-panel rounded-2xl p-4 space-y-3">
-            <h3 className="font-bold text-base">Publish Study Material</h3>
+            <h3 className="font-bold text-base">
+              Upload Material{activeFolderId ? ` into "${folderById.get(activeFolderId)?.name ?? 'Folder'}"` : ''}
+            </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Material title (e.g. Unit 2 Handwritten Notes)"
+                placeholder="Material title (e.g. Lecture 3 Slides)"
                 className="sm:col-span-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
               />
               <select
@@ -1087,22 +1060,24 @@ function SubjectResourcesTab({
               </select>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <select
-                value={unitId}
-                onChange={(e) => setUnitId(e.target.value)}
-                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-sm"
-              >
-                <option value="">General / No specific unit</option>
-                {units.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.title}
-                  </option>
-                ))}
-              </select>
+              {units.length > 0 && (
+                <select
+                  value={unitId}
+                  onChange={(e) => setUnitId(e.target.value)}
+                  className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-sm"
+                >
+                  <option value="">No syllabus unit</option>
+                  {units.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.title}
+                    </option>
+                  ))}
+                </select>
+              )}
               <input
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Short description or topic summary"
+                placeholder="Optional note or topic"
                 className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
               />
             </div>
@@ -1129,7 +1104,7 @@ function SubjectResourcesTab({
                 disabled={!attachmentId || uploading || publishingResource}
                 className="px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold disabled:opacity-50"
               >
-                {publishingResource ? 'Publishing...' : 'Publish Resource'}
+                {publishingResource ? 'Saving...' : 'Save Material'}
               </button>
             </div>
             {uploading && (
@@ -1149,15 +1124,101 @@ function SubjectResourcesTab({
           </div>
         )}
 
+        {/* Folders Grid */}
+        {visibleFolders.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {visibleFolders.map((folder) => (
+              <div
+                key={folder.id}
+                className="surface-panel rounded-xl p-3 flex items-center justify-between gap-2 hover:border-[#2563EB] transition"
+              >
+                {editingFolderId === folder.id ? (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!editFolderName.trim()) return;
+                      await apiFetch(`/api/v1/resources/folders/${folder.id}`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({ name: editFolderName.trim() }),
+                      });
+                      setEditingFolderId(null);
+                      onChanged();
+                    }}
+                    className="flex-1 flex items-center gap-1.5"
+                  >
+                    <input
+                      value={editFolderName}
+                      onChange={(e) => setEditFolderName(e.target.value)}
+                      aria-label="Folder name"
+                      className="flex-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-canvas)] px-2 py-1 text-xs"
+                    />
+                    <button type="submit" className="px-2 py-1 rounded-lg bg-[#2563EB] text-white text-xs font-semibold">
+                      Save
+                    </button>
+                    <button type="button" onClick={() => setEditingFolderId(null)} className="px-2 py-1 text-xs">
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchText('');
+                        setActiveFolderId(folder.id);
+                      }}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                    >
+                      <Folder className="w-5 h-5 text-[#2563EB] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm truncate">{folder.name}</div>
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {folder.itemCount ?? 0} item(s)
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingFolderId(folder.id);
+                          setEditFolderName(folder.name);
+                        }}
+                        aria-label={`Rename folder ${folder.name}`}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`Delete folder "${folder.name}"? Files inside move safely to parent.`)) return;
+                          await apiFetch(`/api/v1/resources/folders/${folder.id}`, { method: 'DELETE' });
+                          if (activeFolderId === folder.id) setActiveFolderId(folder.parentId ?? null);
+                          onChanged();
+                        }}
+                        aria-label={`Delete folder ${folder.name}`}
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {isLoading ? (
           <Skeleton className="h-40 w-full" />
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && visibleFolders.length === 0 ? (
           <EmptyState
-            icon={<FileText className="w-6 h-6" />}
-            title="No study materials matching filter"
-            description="Upload lecture notes, syllabus PDFs, PYQs, or lab manuals for your classmates."
+            icon={<FolderOpen className="w-6 h-6" />}
+            title={activeFolderId ? 'This folder is empty' : 'No study materials yet'}
+            description="Create folders to organize units or upload PDFs, slides, and notes here."
           />
-        ) : (
+        ) : filtered.length === 0 ? null : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {filtered.map((res) => (
               <div key={res.id} className="surface-panel rounded-2xl p-4 flex flex-col justify-between gap-3">
@@ -1167,55 +1228,32 @@ function SubjectResourcesTab({
                       <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-300">
                         {res.category.replace('_', ' ')}
                       </span>
-                      <span
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                          res.isOfficial
-                            ? 'bg-[#18181B] text-white dark:bg-zinc-200 dark:text-zinc-900'
-                            : 'surface-subtle text-[#71717A]'
-                        }`}
-                      >
-                        {res.isOfficial ? 'Official' : 'Student Upload'} · v{res.versionNumber}
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full surface-subtle text-[var(--text-muted)]">
+                        {formatBytes(res.attachment.sizeBytes)} · {new Date(res.createdAt).toLocaleDateString()}
                       </span>
-                      {res.isOutdated && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                          Outdated
-                        </span>
-                      )}
-                      {res.moderationStatus !== 'APPROVED' && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-300">
-                          {res.moderationStatus}
-                        </span>
-                      )}
                     </div>
-                    <div className="flex items-center gap-1">
-                      {res.lastPage && res.lastPage > 1 && (
-                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                          Resume p.{res.lastPage}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiFetch(`/api/v1/resources/${res.id}/bookmark`, {
-                            method: res.isBookmarked ? 'DELETE' : 'POST',
-                          });
-                          onChanged();
-                        }}
-                        aria-label={res.isBookmarked ? 'Remove bookmark' : 'Bookmark resource'}
-                        className={`p-1.5 rounded-lg hover:bg-[var(--bg-subtle)] ${
-                          res.isBookmarked ? 'text-[#2563EB] dark:text-blue-400' : 'text-slate-400'
-                        }`}
-                      >
-                        <Bookmark className="w-4 h-4" />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/v1/resources/${res.id}/bookmark`, {
+                          method: res.isBookmarked ? 'DELETE' : 'POST',
+                        });
+                        onChanged();
+                      }}
+                      aria-label={res.isBookmarked ? 'Remove bookmark' : 'Bookmark resource'}
+                      className={`p-1.5 rounded-lg hover:bg-[var(--bg-subtle)] ${
+                        res.isBookmarked ? 'text-[#2563EB] dark:text-blue-400' : 'text-slate-400'
+                      }`}
+                    >
+                      <Bookmark className="w-4 h-4" />
+                    </button>
                   </div>
                   <div className="font-bold text-sm">{res.title}</div>
-                  {res.unitTitle && (
-                    <div className="text-[11px] font-medium text-slate-500">{res.unitTitle}</div>
-                  )}
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Uploaded by {res.uploader.displayName}
+                  </div>
                   {res.description && (
-                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{res.description}</p>
+                    <p className="text-xs text-[var(--text-muted)] line-clamp-2">{res.description}</p>
                   )}
                 </div>
 
@@ -1230,7 +1268,7 @@ function SubjectResourcesTab({
                             method: 'PATCH',
                             body: JSON.stringify({
                               title: editTitle.trim(),
-                              unitId: editUnitId || null,
+                              folderId: editFolderId || null,
                             }),
                           });
                           setEditingResId(null);
@@ -1249,15 +1287,15 @@ function SubjectResourcesTab({
                         className="flex-1 min-w-[140px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-sm"
                       />
                       <select
-                        value={editUnitId}
-                        onChange={(e) => setEditUnitId(e.target.value)}
-                        aria-label="Move to unit"
+                        value={editFolderId}
+                        onChange={(e) => setEditFolderId(e.target.value)}
+                        aria-label="Move to folder"
                         className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs"
                       >
-                        <option value="">General</option>
-                        {units.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.title}
+                        <option value="">Materials Root</option>
+                        {folders.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name}
                           </option>
                         ))}
                       </select>
@@ -1294,741 +1332,39 @@ function SubjectResourcesTab({
                       <ThumbsUp className="w-3.5 h-3.5" /> {res.helpfulCount} Helpful
                     </button>
 
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      {isManager && res.moderationStatus === 'PENDING' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiFetch(`/api/v1/resources/${res.id}/moderate`, {
-                                method: 'PATCH',
-                                body: JSON.stringify({ moderationStatus: 'APPROVED' }),
-                              });
-                              onChanged();
-                            }}
-                            className="text-emerald-600 font-semibold hover:underline"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiFetch(`/api/v1/resources/${res.id}/moderate`, {
-                                method: 'PATCH',
-                                body: JSON.stringify({ moderationStatus: 'REJECTED' }),
-                              });
-                              onChanged();
-                            }}
-                            className="text-rose-500 font-semibold hover:underline"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      )}
-                      {(res.uploader.id === currentUserId || isManager) && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingResId(res.id);
-                              setEditTitle(res.title);
-                              setEditUnitId(res.unitId ?? '');
-                            }}
-                            className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-main)] font-semibold"
-                          >
-                            <Pencil className="w-3.5 h-3.5" /> Rename / Move
-                          </button>
-                          <label className="text-[#2563EB] font-semibold hover:underline cursor-pointer">
-                            New Version
-                            <input
-                              type="file"
-                              accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.txt,.csv,.zip"
-                              className="hidden"
-                              onChange={async (e) => {
-                                const f = e.target.files?.[0];
-                                if (!f) return;
-                                setError(null);
-                                try {
-                                  const up = await uploadFileAttachment(f);
-                                  await apiFetch(`/api/v1/resources/${res.id}/versions`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({ attachmentId: up.id }),
-                                  });
-                                  onChanged();
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : 'Could not publish new version');
-                                } finally {
-                                  e.target.value = '';
-                                }
-                              }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiFetch(`/api/v1/resources/${res.id}`, { method: 'DELETE' });
-                              onChanged();
-                            }}
-                            aria-label={`Delete ${res.title}`}
-                            className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function SubjectDoubtsTab({
-  subject,
-  units,
-  resources,
-  questions,
-  isLoading,
-  isManager,
-  currentUserId,
-  prefill,
-  onClearPrefill,
-  onChanged,
-}: {
-  subject: CommunityDTO;
-  units: SubjectUnitDTO[];
-  resources: StudyResourceDTO[];
-  questions: AcademicQuestionDTO[];
-  isLoading: boolean;
-  isManager: boolean;
-  currentUserId?: string;
-  prefill: { resourceId?: string; unitId?: string; pageNumber?: number } | null;
-  onClearPrefill: () => void;
-  onChanged: () => void;
-}) {
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'RESOLVED'>('ALL');
-  const [search, setSearch] = useState('');
-  const [showAsk, setShowAsk] = useState(Boolean(prefill));
-  const [title, setTitle] = useState('');
-  const [topic, setTopic] = useState('');
-  const [body, setBody] = useState('');
-  const [unitId, setUnitId] = useState(prefill?.unitId ?? units[0]?.id ?? '');
-  const [resourceId, setResourceId] = useState(prefill?.resourceId ?? '');
-  const [pageNumber, setPageNumber] = useState<string>(prefill?.pageNumber ? String(prefill.pageNumber) : '');
-  const [replyByQ, setReplyByQ] = useState<Record<string, string>>({});
-  const [error, setError] = useState<string | null>(null);
-
-  const visible = questions.filter((q) => {
-    if (statusFilter !== 'ALL' && q.status !== statusFilter) return false;
-    if (search.trim()) {
-      const needle = search.trim().toLowerCase();
-      return (
-        q.title.toLowerCase().includes(needle) ||
-        q.topic.toLowerCase().includes(needle) ||
-        q.body.toLowerCase().includes(needle)
-      );
-    }
-    return true;
-  });
-
-  async function handleCreateDoubt(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    try {
-      await apiFetch('/api/v1/doubts', {
-        method: 'POST',
-        body: JSON.stringify({
-          communityId: subject.id,
-          unitId: unitId || null,
-          resourceId: resourceId || null,
-          pdfPage: pageNumber ? Number(pageNumber) : null,
-          title,
-          topic: topic || 'General Concept',
-          body,
-        }),
-      });
-      setTitle('');
-      setTopic('');
-      setBody('');
-      setResourceId('');
-      setPageNumber('');
-      onClearPrefill();
-      setShowAsk(false);
-      onChanged();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to post doubt');
-    }
-  }
-
-  return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-      <div className="max-w-4xl mx-auto space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-bold text-base">Structured Doubts & Q&A</h2>
-            <p className="text-xs text-slate-500">
-              Ask topic-tagged or PDF page-linked questions, accept solutions, and promote answers into Knowledge Cards.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowAsk((s) => !s)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
-          >
-            <Plus className="w-3.5 h-3.5" /> Ask Doubt
-          </button>
-        </div>
-
-        {(showAsk || prefill) && (
-          <form onSubmit={handleCreateDoubt} className="surface-panel rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm">Post Academic Doubt</h3>
-              {prefill?.pageNumber && (
-                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
-                  Linked to Page {prefill.pageNumber}
-                </span>
-              )}
-            </div>
-            {error && <ErrorBanner message={error} />}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Question title (e.g. Why is Dijkstra invalid with negative weights?)"
-                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-              />
-              <input
-                required
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                placeholder="Topic (e.g. Shortest Paths)"
-                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <select
-                value={unitId}
-                onChange={(e) => setUnitId(e.target.value)}
-                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-xs"
-              >
-                <option value="">All / General Unit</option>
-                {units.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.title}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={resourceId}
-                onChange={(e) => setResourceId(e.target.value)}
-                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-xs"
-              >
-                <option value="">Optional linked PDF / resource</option>
-                {resources.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.title}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={1}
-                value={pageNumber}
-                onChange={(e) => setPageNumber(e.target.value)}
-                placeholder="PDF Page #"
-                className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-              />
-            </div>
-            <textarea
-              required
-              rows={3}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder="Describe what you tried and where you got stuck..."
-              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onClearPrefill();
-                  setShowAsk(false);
-                }}
-                className="px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
-              >
-                Post Question
-              </button>
-            </div>
-          </form>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search doubts..."
-              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] pl-8 pr-3 py-1.5 text-xs"
-            />
-          </div>
-          {(['ALL', 'OPEN', 'RESOLVED'] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setStatusFilter(s)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
-                statusFilter === s
-                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                  : 'surface-panel text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
-
-        {isLoading ? (
-          <Skeleton className="h-44 w-full" />
-        ) : visible.length === 0 ? (
-          <EmptyState
-            icon={<HelpCircle className="w-6 h-6" />}
-            title="No doubts recorded yet"
-            description="Ask your first concept or PDF page-linked question."
-          />
-        ) : (
-          <div className="space-y-4">
-            {visible.map((q) => (
-              <article key={q.id} className="surface-panel rounded-2xl p-4 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span
-                        className={`font-bold px-2 py-0.5 rounded-full ${
-                          q.status === 'RESOLVED'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {q.status}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full surface-subtle font-semibold">
-                        {q.topic}
-                      </span>
-                      {q.resourceTitle && (
-                        <span className="px-2 py-0.5 rounded-full surface-subtle text-[#2563EB] dark:text-blue-400 font-medium">
-                          {q.resourceTitle}
-                          {q.pdfPage ? ` · p.${q.pdfPage}` : ''}
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="font-bold text-sm sm:text-base">{q.title}</h3>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{q.body}</p>
-                    <div className="text-[11px] text-slate-500">
-                      Asked by {q.author.displayName} · {new Date(q.createdAt).toLocaleDateString()}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiFetch(`/api/v1/doubts/${q.id}/vote`, { method: 'POST' });
-                      onChanged();
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold shrink-0 ${
-                      q.hasVoted
-                        ? 'bg-blue-50 dark:bg-blue-950 border-blue-400 text-[#2563EB] dark:text-blue-300'
-                        : 'border-[var(--border-color)] text-slate-500'
-                    }`}
-                  >
-                    <ThumbsUp className="w-3.5 h-3.5" /> {q.votesCount}
-                  </button>
-                </div>
-
-                {/* Answers */}
-                {q.answers.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-[var(--border-color)]">
-                    {q.answers.map((ans) => {
-                      const accepted = q.acceptedAnswerId === ans.id;
-                      const canAccept = (q.author.id === currentUserId || isManager) && !accepted;
-                      return (
-                        <div
-                          key={ans.id}
-                          className={`rounded-xl p-3 text-xs space-y-1.5 ${
-                            accepted
-                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800'
-                              : 'surface-subtle'
-                          }`}
+                    {(res.uploader.id === currentUserId || isManager) && (
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingResId(res.id);
+                            setEditTitle(res.title);
+                            setEditFolderId(res.folderId ?? '');
+                          }}
+                          className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-main)] font-semibold"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-bold">{ans.author.displayName}</span>
-                              {ans.isFacultyReviewed && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2563EB] text-white text-[10px] font-bold">
-                                  <GraduationCap className="w-3 h-3" /> Faculty Verified
-                                </span>
-                              )}
-                              {accepted && (
-                                <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-300 font-bold">
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Accepted Solution
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              {canAccept && (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await apiFetch(`/api/v1/doubts/${q.id}/accept/${ans.id}`, {
-                                      method: 'POST',
-                                    });
-                                    onChanged();
-                                  }}
-                                  className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline"
-                                >
-                                  Accept Answer
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await apiFetch(`/api/v1/doubts/answers/${ans.id}/to-knowledge`, {
-                                    method: 'POST',
-                                  });
-                                  onChanged();
-                                }}
-                                className="inline-flex items-center gap-1 text-[#2563EB] dark:text-blue-400 font-semibold hover:underline"
-                              >
-                                <Lightbulb className="w-3 h-3" /> Save to Library
-                              </button>
-                            </div>
-                          </div>
-                          <p className="whitespace-pre-wrap text-[var(--text-main)]">{ans.body}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const text = (replyByQ[q.id] ?? '').trim();
-                    if (!text) return;
-                    await apiFetch(`/api/v1/doubts/${q.id}/answers`, {
-                      method: 'POST',
-                      body: JSON.stringify({ body: text }),
-                    });
-                    setReplyByQ((prev) => ({ ...prev, [q.id]: '' }));
-                    onChanged();
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    value={replyByQ[q.id] ?? ''}
-                    onChange={(e) => setReplyByQ((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    placeholder="Write an answer or explanation..."
-                    className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3.5 py-1.5 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold"
-                  >
-                    Reply
-                  </button>
-                </form>
-              </article>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function SubjectRevisionTab({
-  subject,
-  revision,
-  isLoading,
-  currentUserId,
-  isManager,
-  onOpenViewer,
-  onChanged,
-}: {
-  subject: CommunityDTO;
-  revision?: RevisionResponse;
-  isLoading: boolean;
-  currentUserId?: string;
-  isManager: boolean;
-  onOpenViewer: (r: StudyResourceDTO) => void;
-  onChanged: () => void;
-}) {
-  const [flippedIds, setFlippedIds] = useState<Record<string, boolean>>({});
-  const [front, setFront] = useState('');
-  const [back, setBack] = useState('');
-  const [unitId, setUnitId] = useState('');
-
-  if (isLoading || !revision) {
-    return (
-      <div className="p-6 max-w-4xl mx-auto w-full space-y-3">
-        <Skeleton className="h-24 w-full" />
-        <Skeleton className="h-48 w-full" />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-      <div className="max-w-4xl mx-auto space-y-6">
-        {/* Real Syllabus Progress */}
-        <section className="surface-panel rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="font-bold text-base">Revision Progress</h2>
-              <p className="text-xs text-slate-500">
-                {revision.progressSummary.completedUnits} of {revision.progressSummary.totalUnits} units revised
-              </p>
-            </div>
-            <span className="text-lg font-extrabold text-[#2563EB] dark:text-blue-400">
-              {revision.progressSummary.percentComplete}%
-            </span>
-          </div>
-          <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-            <div
-              className="h-full bg-[#2563EB] transition-all"
-              style={{ width: `${revision.progressSummary.percentComplete}%` }}
-            />
-          </div>
-
-          <ul className="divide-y divide-[var(--border-color)]">
-            {revision.units.map((u) => (
-              <li key={u.id} className="py-2.5 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await apiFetch(`/api/v1/communities/${subject.id}/units/${u.id}/revision`, {
-                      method: 'PUT',
-                      body: JSON.stringify({ completed: !u.completed }),
-                    });
-                    onChanged();
-                  }}
-                  className="flex items-center gap-2.5 text-left text-sm font-medium"
-                >
-                  {u.completed ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : (
-                    <Circle className="w-4 h-4 text-slate-400 shrink-0" />
-                  )}
-                  <span className={u.completed ? 'line-through text-slate-500' : ''}>{u.title}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        {/* Flashcards */}
-        <section className="surface-panel rounded-2xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#2563EB]" />
-              <h3 className="font-bold text-sm">Revision Flashcards ({revision.flashcards.length})</h3>
-            </div>
-            {revision.flashcards.length > 0 && (
-              <span className="text-xs text-[var(--text-muted)]">
-                Mastered: {revision.flashcards.filter((f) => f.myRating === 'EASY' || f.myRating === 'OKAY').length} / {revision.flashcards.length}
-              </span>
-            )}
-          </div>
-
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await apiFetch(`/api/v1/communities/${subject.id}/flashcards`, {
-                method: 'POST',
-                body: JSON.stringify({
-                  front,
-                  back,
-                  unitId: unitId || null,
-                }),
-              });
-              setFront('');
-              setBack('');
-              onChanged();
-            }}
-            className="grid grid-cols-1 sm:grid-cols-3 gap-2"
-          >
-            <input
-              required
-              value={front}
-              onChange={(e) => setFront(e.target.value)}
-              placeholder="Prompt / Term"
-              className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-            />
-            <input
-              required
-              value={back}
-              onChange={(e) => setBack(e.target.value)}
-              placeholder="Concise answer / formula"
-              className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-            />
-            <div className="flex gap-2">
-              <select
-                value={unitId}
-                onChange={(e) => setUnitId(e.target.value)}
-                className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-2 text-xs"
-              >
-                <option value="">Any Unit</option>
-                {revision.units.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.title}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="px-3 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
-              >
-                Add
-              </button>
-            </div>
-          </form>
-
-          {revision.flashcards.length === 0 ? (
-            <p className="text-xs text-slate-500">Add quick-recall flashcards for key definitions or formulas.</p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {revision.flashcards.map((fc) => {
-                const flipped = Boolean(flippedIds[fc.id]);
-                return (
-                  <div
-                    key={fc.id}
-                    className="surface-subtle rounded-xl p-3.5 flex flex-col justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setFlippedIds((p) => ({ ...p, [fc.id]: !p[fc.id] }))}
-                      className="text-left space-y-1"
-                    >
-                      <div className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-blue-400 flex items-center justify-between gap-2">
-                        <span>{flipped ? 'Answer (tap to flip)' : 'Question (tap to reveal)'}</span>
-                        {fc.myRating && fc.myRating !== 'NEW' && (
-                          <span className="px-2 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)]">{fc.myRating}</span>
-                        )}
-                      </div>
-                      <div className="text-xs font-semibold leading-relaxed">
-                        {flipped ? fc.back : fc.front}
-                      </div>
-                    </button>
-                    {flipped && (
-                      <div className="grid grid-cols-4 gap-1 pt-1">
-                        {(['REPEAT', 'HARD', 'OKAY', 'EASY'] as const).map((rating) => (
-                          <button
-                            key={rating}
-                            type="button"
-                            onClick={async () => {
-                              await apiFetch(`/api/v1/communities/${subject.id}/flashcards/${fc.id}/rate`, {
-                                method: 'POST',
-                                body: JSON.stringify({ rating }),
-                              });
-                              onChanged();
-                            }}
-                            className={`min-h-[30px] rounded-lg border text-xs font-semibold ${
-                              fc.myRating === rating
-                                ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                                : 'border-[var(--border-color)] hover:bg-[var(--bg-surface)]'
-                            }`}
-                          >
-                            {rating[0] + rating.slice(1).toLowerCase()}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {(fc.authorId === currentUserId || isManager) && (
-                      <div className="flex justify-end">
+                          <Pencil className="w-3.5 h-3.5" /> Rename / Move
+                        </button>
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiFetch(`/api/v1/communities/${subject.id}/flashcards/${fc.id}`, {
-                              method: 'DELETE',
-                            });
+                            if (!window.confirm(`Delete "${res.title}"?`)) return;
+                            await apiFetch(`/api/v1/resources/${res.id}`, { method: 'DELETE' });
                             onChanged();
                           }}
-                          className="text-[11px] text-rose-500 hover:underline"
+                          aria-label={`Delete ${res.title}`}
+                          className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 rounded"
                         >
-                          Delete
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Pinned Knowledge Cards & Exam Resources */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <section className="surface-panel rounded-2xl p-4 space-y-2.5">
-            <h3 className="font-bold text-sm">Saved Study Notes ({revision.knowledgeCards.length})</h3>
-            {revision.knowledgeCards.length === 0 ? (
-              <p className="text-xs text-[#71717A]">Save helpful explanations from chat or doubts to revise here.</p>
-            ) : (
-              <ul className="space-y-2">
-                {revision.knowledgeCards.map((c) => (
-                  <li key={c.id} className="surface-subtle rounded-xl p-2.5">
-                    <div className="text-xs font-bold">{c.title}</div>
-                    <div className="text-[11px] text-[#71717A]">{c.topic}</div>
-                    <p className="text-xs mt-1 line-clamp-3">{c.explanation}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="surface-panel rounded-2xl p-4 space-y-2.5">
-            <h3 className="font-bold text-sm">Exam Materials & Upcoming Deadlines</h3>
-            {revision.examResources.map((r) => (
-              <div key={r.id} className="surface-subtle rounded-xl p-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate">{r.title}</div>
-                  <div className="text-[10px] text-[#71717A]">{r.category}</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenViewer(r)}
-                  className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-[11px] font-semibold shrink-0"
-                >
-                  Open
-                </button>
-              </div>
-            ))}
-            {revision.deadlines.map((ev) => (
-              <div key={ev.id} className="surface-subtle rounded-xl p-2.5 flex items-center gap-2 text-xs">
-                <Calendar className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
-                <div className="min-w-0">
-                  <div className="font-semibold truncate">{ev.title}</div>
-                  <div className="text-[10px] text-[#71717A]">
-                    {new Date(ev.startsAt).toLocaleString()}
-                  </div>
                 </div>
               </div>
             ))}
-            {revision.examResources.length === 0 && revision.deadlines.length === 0 && (
-              <p className="text-xs text-[#71717A]">No PYQs or upcoming deadlines posted yet.</p>
-            )}
-          </section>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2037,17 +1373,20 @@ function SubjectRevisionTab({
 function SubjectAnnouncementsTab({
   subject,
   isManager,
+  currentUserId,
   announcements,
   isLoading,
   onChanged,
 }: {
   subject: CommunityDTO;
   isManager: boolean;
+  currentUserId?: string;
   announcements: SubjectAnnouncementDTO[];
   isLoading: boolean;
   onChanged: () => void;
 }) {
   const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [announcementType, setAnnouncementType] = useState<AnnouncementCategory>('GENERAL');
@@ -2056,36 +1395,62 @@ function SubjectAnnouncementsTab({
   const [addToCalendar, setAddToCalendar] = useState(true);
   const [isPinned, setIsPinned] = useState(false);
   const [allowReplies, setAllowReplies] = useState(true);
+  const [attachmentId, setAttachmentId] = useState<string | null>(null);
+  const [attachmentName, setAttachmentName] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
+  function resetForm() {
+    setEditingId(null);
+    setTitle('');
+    setContent('');
+    setDeadlineAt('');
+    setAnnouncementType('GENERAL');
+    setTargetAudience('ALL_MEMBERS');
+    setIsPinned(false);
+    setAllowReplies(true);
+    setAttachmentId(null);
+    setAttachmentName(null);
+  }
+
   async function handlePublish(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+    setSubmitting(true);
     try {
-      await apiFetch(`/api/v1/announcements/subjects/${subject.id}`, {
-        method: 'POST',
-        body: JSON.stringify({
-          title,
-          content,
-          announcementType,
-          targetAudience,
-          deadlineAt: deadlineAt ? new Date(deadlineAt).toISOString() : null,
-          addToCalendar: Boolean(deadlineAt && addToCalendar),
-          isPinned,
-          isImportant: true,
-          allowReplies,
-        }),
-      });
-      setTitle('');
-      setContent('');
-      setDeadlineAt('');
-      setAnnouncementType('GENERAL');
-      setIsPinned(false);
+      const payload = {
+        title: title.trim(),
+        content: content.trim(),
+        announcementType,
+        targetAudience,
+        attachmentId,
+        deadlineAt: deadlineAt ? new Date(deadlineAt).toISOString() : null,
+        addToCalendar: Boolean(deadlineAt && addToCalendar),
+        isPinned,
+        isImportant: announcementType !== 'GENERAL',
+        allowReplies,
+      };
+      if (editingId) {
+        await apiFetch(`/api/v1/announcements/${editingId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiFetch(`/api/v1/announcements/subjects/${subject.id}`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+      resetForm();
       setShowForm(false);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to publish update');
+      setError(err instanceof ApiError ? err.message : 'Failed to save update');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -2096,16 +1461,19 @@ function SubjectAnnouncementsTab({
           <div>
             <h2 className="font-bold text-lg">Subject Updates</h2>
             <p className="text-sm text-[var(--text-muted)]">
-              Important announcements, assignments, tests, and reminders with acknowledgement status.
+              Announcements, assignments, exams, and schedule updates synced with your Updates feed.
             </p>
           </div>
           {isManager && (
             <button
               type="button"
-              onClick={() => setShowForm((s) => !s)}
+              onClick={() => {
+                if (showForm) resetForm();
+                setShowForm((s) => !s);
+              }}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] text-white text-sm font-semibold"
             >
-              <Plus className="w-4 h-4" /> Post Update
+              <Plus className="w-4 h-4" /> {showForm ? 'Close' : 'Post Update'}
             </button>
           )}
         </div>
@@ -2114,7 +1482,7 @@ function SubjectAnnouncementsTab({
 
         {showForm && isManager && (
           <form onSubmit={handlePublish} className="surface-panel rounded-2xl p-4 space-y-3">
-            <h3 className="font-bold text-base">New Subject Update</h3>
+            <h3 className="font-bold text-base">{editingId ? 'Edit Subject Update' : 'New Subject Update'}</h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 required
@@ -2129,12 +1497,12 @@ function SubjectAnnouncementsTab({
                 aria-label="Update category"
                 className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-sm"
               >
-                <option value="GENERAL">General Notice</option>
+                <option value="GENERAL">General</option>
                 <option value="ASSIGNMENT">Assignment</option>
                 <option value="TEST">Test / Quiz</option>
                 <option value="EXAM">Exam</option>
-                <option value="CLASS_REMINDER">Class Reminder</option>
-                <option value="STUDY_UPDATE">Study Update</option>
+                <option value="CLASS_REMINDER">Schedule</option>
+                <option value="STUDY_UPDATE">Important</option>
               </select>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2166,6 +1534,32 @@ function SubjectAnnouncementsTab({
             />
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-color)] text-xs font-semibold cursor-pointer hover:bg-[var(--bg-subtle)]">
+                  <Paperclip className="w-3.5 h-3.5" />
+                  <span>{uploading ? 'Uploading...' : attachmentName ? attachmentName : 'Attach File'}</span>
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.ppt,.pptx,.txt"
+                    disabled={uploading}
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      setError(null);
+                      setUploading(true);
+                      try {
+                        const up = await uploadFileAttachment(f);
+                        setAttachmentId(up.id);
+                        setAttachmentName(up.originalName);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Attachment upload failed');
+                      } finally {
+                        setUploading(false);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" checked={isPinned} onChange={(e) => setIsPinned(e.target.checked)} />
                   Pin to top
@@ -2181,8 +1575,12 @@ function SubjectAnnouncementsTab({
                   </label>
                 )}
               </div>
-              <button type="submit" className="min-h-[42px] px-4 py-2 rounded-xl bg-[#2563EB] text-white font-semibold">
-                Publish Update
+              <button
+                type="submit"
+                disabled={submitting || uploading}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#2563EB] text-white font-semibold disabled:opacity-50"
+              >
+                {submitting ? 'Saving...' : editingId ? 'Save Changes' : 'Publish Update'}
               </button>
             </div>
           </form>
@@ -2193,104 +1591,153 @@ function SubjectAnnouncementsTab({
         ) : announcements.length === 0 ? (
           <EmptyState
             icon={<Megaphone className="w-6 h-6" />}
-            title="No official updates yet"
-            description="Verified faculty and class moderators can publish official exam notices and updates here."
+            title="No updates yet"
+            description="Subject moderators and owners can post announcements, assignments, exams, and schedules here."
           />
         ) : (
           <div className="space-y-4">
-            {announcements.map((ann) => (
-              <article key={ann.id} className="surface-panel rounded-2xl p-4 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase">
-                      <span className="px-2 py-0.5 rounded-full bg-[#18181B] text-white dark:bg-zinc-200 dark:text-zinc-900">
-                        {(ann.announcementType ?? 'GENERAL').replace('_', ' ')}
-                      </span>
-                      {ann.deadlineAt && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
-                          <Calendar className="w-3 h-3" /> Due {new Date(ann.deadlineAt).toLocaleDateString()}
+            {announcements.map((ann) => {
+              const canEdit =
+                ann.author.id === currentUserId ||
+                subject.myRole === 'OWNER' ||
+                subject.myRole === 'ADMIN';
+              return (
+                <article key={ann.id} className="surface-panel rounded-2xl p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase">
+                        <span className="px-2 py-0.5 rounded-full bg-[#18181B] text-white dark:bg-zinc-200 dark:text-zinc-900">
+                          {(ann.announcementType ?? 'GENERAL').replace('_', ' ')}
                         </span>
-                      )}
-                      {ann.linkedEventId && (
-                        <Link to="/calendar" className="text-[#2563EB] hover:underline">
-                          View on Calendar
-                        </Link>
-                      )}
-                      {ann.isPinned && (
-                        <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950 text-[#2563EB]">
-                          Pinned
-                        </span>
-                      )}
-                      <span className="text-[#71717A]">{ann.readCount} acknowledged</span>
-                    </div>
-                    <h3 className="font-bold text-sm sm:text-base">{ann.title}</h3>
-                    <div className="text-[11px] text-[#71717A]">
-                      {ann.author.displayName} · {new Date(ann.publishedAt).toLocaleString()}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiFetch(`/api/v1/announcements/${ann.id}/read`, { method: 'POST' });
-                      onChanged();
-                    }}
-                    className={`px-3 py-1 rounded-xl text-xs font-semibold border shrink-0 ${
-                      ann.isRead
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 text-emerald-700 dark:text-emerald-300'
-                        : 'border-[var(--border-color)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    {ann.isRead ? 'Acknowledged' : 'Mark Read'}
-                  </button>
-                </div>
-
-                <p className="text-sm whitespace-pre-wrap leading-relaxed">{ann.content}</p>
-
-                {ann.replies.length > 0 && (
-                  <div className="space-y-1.5 pt-2 border-t border-[var(--border-color)]">
-                    <div className="text-[11px] font-semibold text-[#71717A]">
-                      Discussion Replies ({ann.replies.length})
-                    </div>
-                    {ann.replies.map((rep) => (
-                      <div key={rep.id} className="surface-subtle rounded-xl p-2.5 text-xs">
-                        <span className="font-semibold">{rep.author.displayName}: </span>
-                        <span>{rep.body}</span>
+                        {ann.deadlineAt && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                            <Calendar className="w-3 h-3" /> Due {new Date(ann.deadlineAt).toLocaleDateString()}
+                          </span>
+                        )}
+                        {ann.isPinned && (
+                          <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950 text-[#2563EB]">
+                            Pinned
+                          </span>
+                        )}
+                        <span className="text-[#71717A]">{ann.readCount} read</span>
                       </div>
-                    ))}
+                      <h3 className="font-bold text-sm sm:text-base">{ann.title}</h3>
+                      <div className="text-[11px] text-[#71717A]">
+                        {ann.author.displayName} · {new Date(ann.publishedAt).toLocaleString()}
+                        {ann.editedAt ? ' (edited)' : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/v1/announcements/${ann.id}/read`, {
+                            method: ann.isRead ? 'DELETE' : 'POST',
+                            ...(ann.isRead ? {} : { body: JSON.stringify({}) }),
+                          });
+                          onChanged();
+                        }}
+                        className={`px-3 py-1 rounded-xl text-xs font-semibold border ${
+                          ann.isRead
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 text-emerald-700 dark:text-emerald-300'
+                            : 'border-[var(--border-color)] hover:bg-[var(--bg-subtle)]'
+                        }`}
+                      >
+                        {ann.isRead ? 'Read' : 'Mark Read'}
+                      </button>
+                      {canEdit && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label={`Edit ${ann.title}`}
+                            onClick={() => {
+                              setEditingId(ann.id);
+                              setTitle(ann.title);
+                              setContent(ann.content);
+                              setAnnouncementType(ann.announcementType ?? 'GENERAL');
+                              setTargetAudience(ann.targetAudience ?? 'ALL_MEMBERS');
+                              setDeadlineAt(
+                                ann.deadlineAt ? new Date(ann.deadlineAt).toISOString().slice(0, 16) : '',
+                              );
+                              setIsPinned(ann.isPinned);
+                              setAllowReplies(ann.allowReplies);
+                              setAttachmentId(ann.attachment?.id ?? null);
+                              setAttachmentName(ann.attachment?.originalName ?? null);
+                              setShowForm(true);
+                            }}
+                            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${ann.title}`}
+                            onClick={async () => {
+                              if (!window.confirm(`Delete update "${ann.title}"?`)) return;
+                              await apiFetch(`/api/v1/announcements/${ann.id}`, { method: 'DELETE' });
+                              onChanged();
+                            }}
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                )}
 
-                {ann.allowReplies && (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      const body = (replyDrafts[ann.id] ?? '').trim();
-                      if (!body) return;
-                      await apiFetch(`/api/v1/announcements/${ann.id}/replies`, {
-                        method: 'POST',
-                        body: JSON.stringify({ body }),
-                      });
-                      setReplyDrafts((p) => ({ ...p, [ann.id]: '' }));
-                      onChanged();
-                    }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      value={replyDrafts[ann.id] ?? ''}
-                      onChange={(e) => setReplyDrafts((p) => ({ ...p, [ann.id]: e.target.value }))}
-                      placeholder="Ask a follow-up question on this announcement..."
-                      className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3.5 py-1.5 rounded-xl bg-[#18181B] dark:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold"
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed">{ann.content}</p>
+
+                  {ann.attachment && (
+                    <AttachmentCard attachment={ann.attachment} onOpen={() => undefined} />
+                  )}
+
+                  {ann.replies.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--border-color)]">
+                      <div className="text-[11px] font-semibold text-[#71717A]">
+                        Discussion Replies ({ann.replies.length})
+                      </div>
+                      {ann.replies.map((rep) => (
+                        <div key={rep.id} className="surface-subtle rounded-xl p-2.5 text-xs">
+                          <span className="font-semibold">{rep.author.displayName}: </span>
+                          <span>{rep.body}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {ann.allowReplies && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const body = (replyDrafts[ann.id] ?? '').trim();
+                        if (!body) return;
+                        await apiFetch(`/api/v1/announcements/${ann.id}/replies`, {
+                          method: 'POST',
+                          body: JSON.stringify({ body }),
+                        });
+                        setReplyDrafts((p) => ({ ...p, [ann.id]: '' }));
+                        onChanged();
+                      }}
+                      className="flex gap-2"
                     >
-                      Reply
-                    </button>
-                  </form>
-                )}
-              </article>
-            ))}
+                      <input
+                        value={replyDrafts[ann.id] ?? ''}
+                        onChange={(e) => setReplyDrafts((p) => ({ ...p, [ann.id]: e.target.value }))}
+                        placeholder="Write a reply..."
+                        className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3.5 py-1.5 rounded-xl bg-[#18181B] dark:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold"
+                      >
+                        Reply
+                      </button>
+                    </form>
+                  )}
+                </article>
+              );
+            })}
           </div>
         )}
       </div>

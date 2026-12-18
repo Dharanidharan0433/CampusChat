@@ -26,9 +26,7 @@ const MessagesWorkspace = lazy(() =>
 const ProfilePage = lazy(() => import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
 const ResourcesPage = lazy(() => import('./pages/ResourcesPage').then((m) => ({ default: m.ResourcesPage })));
 const SubjectsPage = lazy(() => import('./pages/SubjectsPage').then((m) => ({ default: m.SubjectsPage })));
-const AnnouncementsPage = lazy(() =>
-  import('./pages/WorkspaceUtilityPages').then((m) => ({ default: m.AnnouncementsPage })),
-);
+const UpdatesPage = lazy(() => import('./pages/UpdatesPage').then((m) => ({ default: m.UpdatesPage })));
 const BookmarksPage = lazy(() =>
   import('./pages/WorkspaceUtilityPages').then((m) => ({ default: m.BookmarksPage })),
 );
@@ -73,6 +71,7 @@ export default function App() {
   const [bootstrapping, setBootstrapping] = useState(true);
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
   const lastSyncRef = useRef(0);
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
   const location = useLocation();
   const effectivePendingVerifyEmail =
     location.pathname === '/login' || location.pathname === '/register'
@@ -84,34 +83,40 @@ export default function App() {
   }, [theme]);
 
   const syncSessionFromCookie = useCallback(async () => {
-    lastSyncRef.current = Date.now();
-    const previousUserId = useAppStore.getState().user?.id ?? null;
-    try {
-      const res = await apiFetch<{ user: PublicUserDTO }>('/api/v1/auth/me');
-      setPendingVerifyEmail(null);
-      if (previousUserId !== res.user.id) {
-        disconnectSocket();
-        queryClient.clear();
-        resetSessionState();
-      }
-      setUser(res.user);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
-        const unverifiedEmail =
-          typeof err.details?.email === 'string' ? err.details.email : null;
-        if (unverifiedEmail) {
-          setPendingVerifyEmail(unverifiedEmail);
+    if (syncInFlightRef.current) return syncInFlightRef.current;
+    syncInFlightRef.current = (async () => {
+      lastSyncRef.current = Date.now();
+      const previousUserId = useAppStore.getState().user?.id ?? null;
+      try {
+        const res = await apiFetch<{ user: PublicUserDTO }>('/api/v1/auth/me');
+        setPendingVerifyEmail(null);
+        if (previousUserId !== res.user.id) {
+          disconnectSocket();
+          queryClient.clear();
+          resetSessionState();
         }
+        setUser(res.user);
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
+          const unverifiedEmail =
+            typeof err.details?.email === 'string' ? err.details.email : null;
+          if (unverifiedEmail) {
+            setPendingVerifyEmail(unverifiedEmail);
+          }
+        }
+        if (previousUserId !== null) {
+          disconnectSocket();
+          queryClient.clear();
+          resetSessionState();
+        } else {
+          disconnectSocket();
+          setUser(null);
+        }
+      } finally {
+        syncInFlightRef.current = null;
       }
-      if (previousUserId !== null) {
-        disconnectSocket();
-        queryClient.clear();
-        resetSessionState();
-      } else {
-        disconnectSocket();
-        setUser(null);
-      }
-    }
+    })();
+    return syncInFlightRef.current;
   }, [queryClient, resetSessionState, setUser]);
 
   useEffect(() => {
@@ -125,12 +130,16 @@ export default function App() {
       void syncSessionFromCookie();
     });
     const onFocus = () => {
-      if (Date.now() - lastSyncRef.current > 30_000) {
+      if (useAppStore.getState().user && Date.now() - lastSyncRef.current > 300_000) {
         void syncSessionFromCookie();
       }
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastSyncRef.current > 30_000) {
+      if (
+        document.visibilityState === 'visible' &&
+        useAppStore.getState().user &&
+        Date.now() - lastSyncRef.current > 300_000
+      ) {
         void syncSessionFromCookie();
       }
     };
@@ -175,8 +184,9 @@ export default function App() {
       <Route path="/chats" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><MessagesWorkspace mode="messages" /></ProtectedRoute>} />
       <Route path="/subjects" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><SubjectsPage /></ProtectedRoute>} />
       <Route path="/subjects/:subjectId" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><SubjectsPage /></ProtectedRoute>} />
+      <Route path="/updates" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><UpdatesPage /></ProtectedRoute>} />
       <Route path="/library" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><LibraryPage /></ProtectedRoute>} />
-      <Route path="/profile" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><ProfilePage /></ProtectedRoute>} />
+      <Route path="/profile" element={<Navigate to="/settings" replace />} />
 
       {/* Deep-Link & Utility Routes */}
       <Route path="/messages" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><MessagesWorkspace mode="messages" /></ProtectedRoute>} />
@@ -187,7 +197,7 @@ export default function App() {
         element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><MessagesWorkspace mode="communities" /></ProtectedRoute>}
       />
       <Route path="/resources" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><ResourcesPage /></ProtectedRoute>} />
-      <Route path="/announcements" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><AnnouncementsPage /></ProtectedRoute>} />
+      <Route path="/announcements" element={<Navigate to="/updates" replace />} />
       <Route path="/calendar" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><CalendarPage /></ProtectedRoute>} />
       <Route path="/contacts" element={<ProtectedRoute pendingVerifyEmail={effectivePendingVerifyEmail}><ContactsPage /></ProtectedRoute>} />
       <Route path="/people" element={<Navigate to="/contacts" replace />} />

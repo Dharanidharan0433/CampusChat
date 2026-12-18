@@ -148,9 +148,9 @@ notesRouter.get('/library', async (req, res) => {
         },
       }),
       prisma.personalFolder.findMany({
-        where: { userId },
+        where: { userId, communityId: null },
         orderBy: { name: 'asc' },
-        include: { _count: { select: { notes: true, resources: true } } },
+        include: { _count: { select: { notes: true, resources: true, children: true } } },
       }),
       prisma.revisionChecklist.findMany({
         where: { userId, ...(communityId ? { communityId } : {}) },
@@ -239,11 +239,66 @@ notesRouter.get('/library', async (req, res) => {
 
 notesRouter.get('/library/folders', async (req, res) => {
   const folders = await prisma.personalFolder.findMany({
-    where: { userId: req.user!.id },
+    where: { userId: req.user!.id, communityId: null },
     orderBy: { name: 'asc' },
-    include: { _count: { select: { notes: true, resources: true } } },
+    include: { _count: { select: { notes: true, resources: true, children: true } } },
   });
   res.json({ folders: folders.map(serializePersonalFolder) });
+});
+
+notesRouter.get('/library/export', async (req, res) => {
+  const userId = req.user!.id;
+  const [folders, notes, personalResources, checklists, knowledgeCards] = await Promise.all([
+    prisma.personalFolder.findMany({
+      where: { userId, communityId: null },
+      orderBy: { name: 'asc' },
+      include: { _count: { select: { notes: true, resources: true, children: true } } },
+    }),
+    prisma.personalNote.findMany({
+      where: { userId },
+      orderBy: { updatedAt: 'desc' },
+      include: { community: { select: { id: true, name: true } } },
+    }),
+    prisma.studyResource.findMany({
+      where: { communityId: null, uploaderId: userId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        uploader: { select: publicUserSelect },
+        attachment: true,
+        community: { select: { id: true, name: true } },
+        unit: { select: { id: true, title: true } },
+        bookmarks: { where: { userId } },
+        readingProgresses: { where: { userId } },
+        feedbacks: true,
+      },
+    }),
+    prisma.revisionChecklist.findMany({
+      where: { userId },
+      orderBy: [{ completed: 'asc' }, { orderIndex: 'asc' }, { createdAt: 'desc' }],
+    }),
+    prisma.knowledgeCard.findMany({
+      where: { authorId: userId },
+      orderBy: { updatedAt: 'desc' },
+      include: {
+        author: { select: publicUserSelect },
+        community: { select: { id: true, name: true } },
+        unit: { select: { id: true, title: true } },
+        sources: true,
+        votes: true,
+        bookmarks: true,
+      },
+    }),
+  ]);
+
+  res.setHeader('Content-Disposition', 'attachment; filename="campuschat-personal-archive.json"');
+  res.json({
+    exportedAt: new Date().toISOString(),
+    folders: folders.map(serializePersonalFolder),
+    personalNotes: notes.map(serializePersonalNote),
+    personalResources: personalResources.map((r) => serializeStudyResource(r, userId)),
+    checklists: checklists.map(serializeRevisionChecklist),
+    knowledgeCards: knowledgeCards.map((c) => serializeKnowledgeCard(c, userId)),
+  });
 });
 
 notesRouter.post('/library/folders', async (req, res) => {

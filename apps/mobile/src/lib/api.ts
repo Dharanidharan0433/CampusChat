@@ -92,6 +92,20 @@ export async function rotateMobileTokens(): Promise<string | null> {
   return inFlightRefresh;
 }
 
+function sanitizeMobileErrorMessage(raw: string | undefined, status: number): string {
+  if (!raw || raw === 'Validation failed') {
+    return status === 401
+      ? 'Your session has expired. Please sign in again.'
+      : status === 403
+        ? 'You do not have permission to perform this action.'
+        : `Something went wrong (${status}). Please try again.`;
+  }
+  if (/csrf|prisma|p20\d\d|sqlstate|syntax error at or near|econnrefused/i.test(raw)) {
+    return 'Session check refreshed. Please try again.';
+  }
+  return raw;
+}
+
 export async function mobileFetch<T>(
   path: string,
   options: RequestInit = {},
@@ -126,7 +140,12 @@ export async function mobileFetch<T>(
   }
 
   const text = await response.text();
-  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  let data: Record<string, unknown>;
+  try {
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    data = {};
+  }
 
   if (!response.ok) {
     const errObj = data.error as
@@ -135,9 +154,9 @@ export async function mobileFetch<T>(
     const fieldErrors = errObj?.details?.fieldErrors ?? {};
     const firstFieldMsg = Object.values(fieldErrors).flat().find(Boolean);
     const resolvedMessage =
-      errObj?.message && errObj.message !== 'Validation failed'
-        ? errObj.message
-        : firstFieldMsg ?? `Request failed (${response.status})`;
+      firstFieldMsg && (!errObj?.message || errObj.message === 'Validation failed')
+        ? firstFieldMsg
+        : sanitizeMobileErrorMessage(errObj?.message, response.status);
     throw new MobileApiError(resolvedMessage, response.status, errObj?.code, fieldErrors, errObj?.details);
   }
 

@@ -176,6 +176,11 @@ export async function resolveAuthenticatedAccessToken(token: string): Promise<Au
 }
 
 export async function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  if (req.user) {
+    next();
+    return;
+  }
+
   const cookieToken = req.cookies?.[ACCESS_COOKIE_NAME] as string | undefined;
   const authHeader = req.headers.authorization;
   const bearerToken =

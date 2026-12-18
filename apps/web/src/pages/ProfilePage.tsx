@@ -1107,9 +1107,18 @@ export function ProfilePage() {
                         Files saved locally on this browser ({downloadedFiles.length} files · {formatBytes(localDownloadBytes)}).
                       </p>
                     </div>
-                    <Link to="/library" className="text-sm font-semibold text-[#2563EB] hover:underline">
-                      Open Downloads
-                    </Link>
+                    <div className="flex flex-wrap gap-3">
+                      <a
+                        href="/api/v1/library/export"
+                        download="campuschat-personal-archive.json"
+                        className="text-sm font-semibold text-[#2563EB] hover:underline"
+                      >
+                        Export Personal Archive (JSON)
+                      </a>
+                      <Link to="/library" className="text-sm font-semibold text-[#2563EB] hover:underline">
+                        View Archived Notes &amp; Downloads
+                      </Link>
+                    </div>
                   </div>
                   {downloadedFiles.length > 0 && (
                     <button
@@ -1235,8 +1244,8 @@ export function ProfilePage() {
                     <p>Open Chats and click New Chat, or add friends privately by phone number, email, or invite link in Contacts.</p>
                   </div>
                   <div>
-                    <div className="font-semibold text-[var(--text-main)]">Where are my downloaded files?</div>
-                    <p>Downloaded study PDFs and attachments appear in Library under Downloads for offline viewing.</p>
+                    <div className="font-semibold text-[var(--text-main)]">Where are my personal notes &amp; downloads?</div>
+                    <p>Subject study materials are organized in folders inside each subject. Legacy personal notes, downloads, and full JSON export remain safely accessible in Settings under Storage &amp; Data.</p>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-4 pt-2 border-t border-[var(--border-color)] text-sm font-semibold">

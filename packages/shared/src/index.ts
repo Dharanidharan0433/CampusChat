@@ -1096,6 +1096,7 @@ export const UpdateStudyResourceSchema = z.object({
 
 export const CreatePersonalFolderSchema = z.object({
   name: z.string().trim().min(1).max(80),
+  communityId: z.string().uuid().nullable().optional(),
   parentId: z.string().uuid().nullable().optional(),
   color: z.string().trim().max(24).nullable().optional(),
 });
@@ -1617,6 +1618,7 @@ export interface PersonalNoteDTO {
 
 export interface PersonalFolderDTO {
   id: string;
+  communityId?: string | null;
   parentId: string | null;
   name: string;
   color: string | null;
@@ -1789,4 +1791,8 @@ export interface ServerToClientEvents {
   'conversation:cleared': (payload: { conversationId: string; clearedAt: string }) => void;
   'conversation:deleted': (payload: { conversationId: string }) => void;
   'contacts:updated': () => void;
+  'announcement:new': (payload: { communityId: string; announcement: SubjectAnnouncementDTO }) => void;
+  'announcement:updated': (payload: { communityId: string; announcement: SubjectAnnouncementDTO }) => void;
+  'announcement:deleted': (payload: { communityId: string; announcementId: string }) => void;
+  'announcement:read': (payload: { communityId: string; announcementId: string; userId: string; isRead: boolean }) => void;
 }

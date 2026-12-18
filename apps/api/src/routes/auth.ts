@@ -867,7 +867,9 @@ authRouter.post('/refresh', async (req, res) => {
     role: existingSession.user.academicRole,
   });
 
-  const isBearerMode = !cookieRefresh && req.headers['x-auth-mode'] === 'bearer';
+  const isBearerMode =
+    !cookieRefresh &&
+    (req.headers['x-auth-mode'] === 'bearer' || typeof req.body?.refreshToken === 'string');
   if (isBearerMode) {
     res.json({
       user: serializeUser(existingSession.user, true),
