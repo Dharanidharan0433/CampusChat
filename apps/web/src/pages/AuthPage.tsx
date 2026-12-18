@@ -580,7 +580,7 @@ export function AuthPage({
                     <label htmlFor="reg-phone" className="block text-sm font-semibold mb-1.5">
                       Phone Number
                     </label>
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 min-w-0">
                       <select
                         aria-label="Country code"
                         value={countryCode}
@@ -588,7 +588,7 @@ export function AuthPage({
                           setCountryCode(e.target.value);
                           clearFieldError('phoneNumber');
                         }}
-                        className="w-36 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-2.5 text-base"
+                        className="w-28 sm:w-36 shrink-0 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-2.5 text-sm sm:text-base"
                       >
                         {COUNTRY_CODES.map((c) => (
                           <option key={c.code} value={c.code}>{c.label}</option>
@@ -605,7 +605,7 @@ export function AuthPage({
                         }}
                         placeholder="9876543210"
                         aria-invalid={Boolean(fieldErrors.phoneNumber?.[0])}
-                        className={`flex-1 rounded-lg border bg-[var(--bg-canvas)] px-3.5 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-[#2563EB] ${
+                        className={`flex-1 min-w-0 rounded-lg border bg-[var(--bg-canvas)] px-3.5 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-[#2563EB] ${
                           fieldErrors.phoneNumber?.[0] ? 'border-rose-500 focus:ring-rose-500' : 'border-[var(--border-color)]'
                         }`}
                       />
