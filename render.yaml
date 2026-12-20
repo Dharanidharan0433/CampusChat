@@ -1,0 +1,56 @@
+services:
+  - type: web
+    name: campuschat-app
+    runtime: node
+    plan: free
+    rootDir: .
+    buildCommand: npm ci --include=dev --include=optional && npm run prisma:generate && npm run build
+    startCommand: npm run prisma:deploy --workspace=@mca/api && npm run start --workspace=@mca/api
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24.12.0"
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: SERVE_WEB_DIST
+        value: "true"
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAME_SITE
+        value: lax
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: STORAGE_DRIVER
+        value: s3
+      - key: S3_REGION
+        sync: false
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: EMAIL_DRIVER
+        value: brevo
+      - key: SMS_DRIVER
+        value: disabled
+      - key: BREVO_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
