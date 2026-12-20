@@ -10,6 +10,7 @@ import {
   Link2,
   Megaphone,
   MessageSquare,
+  Pencil,
   Search,
   Share2,
   Trash2,
@@ -121,6 +122,10 @@ export function ContactsPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [startingUserId, setStartingUserId] = useState<string | null>(null);
+  const [editingContact, setEditingContact] = useState<ContactDTO | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const contactsQuery = useQuery({
     queryKey: ['contacts'],
@@ -217,6 +222,29 @@ export function ContactsPage() {
   async function removeContact(id: string) {
     await apiFetch(`/api/v1/contacts/${id}`, { method: 'DELETE' });
     await refreshAll();
+  }
+
+  async function saveContactEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingContact || !editName.trim() || savingEdit) return;
+    setErrorMsg(null);
+    setSavingEdit(true);
+    try {
+      await apiFetch(`/api/v1/contacts/${editingContact.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: editName.trim(),
+          ...(editPhone.trim() ? { phoneNumber: editPhone.trim() } : { phoneNumber: null }),
+        }),
+      });
+      setEditingContact(null);
+      setFeedback('Contact updated.');
+      await refreshAll();
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Could not update contact.');
+    } finally {
+      setSavingEdit(false);
+    }
   }
 
   async function respondRequest(id: string, status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED') {
@@ -449,15 +477,65 @@ export function ContactsPage() {
                           )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => removeContact(c.id)}
-                        aria-label={`Remove ${c.displayName}`}
-                        className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-rose-500"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingContact(c);
+                            setEditName(c.displayName);
+                            setEditPhone(c.phoneNumber ?? '');
+                          }}
+                          aria-label={`Edit ${c.displayName}`}
+                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[#2563EB]"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeContact(c.id)}
+                          aria-label={`Remove ${c.displayName}`}
+                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-rose-500"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
+
+                    {editingContact?.id === c.id && (
+                      <form onSubmit={saveContactEdit} className="surface-subtle rounded-xl p-3 space-y-2">
+                        <input
+                          required
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          placeholder="Contact name"
+                          aria-label="Edit contact name"
+                          className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-sm"
+                        />
+                        <input
+                          value={editPhone}
+                          onChange={(e) => setEditPhone(e.target.value)}
+                          placeholder="Phone (+91 98765 43210)"
+                          aria-label="Edit contact phone"
+                          className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-sm"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingContact(null)}
+                            className="px-3 py-1 rounded-lg border border-[var(--border-color)] text-xs font-semibold"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingEdit}
+                            className="px-3 py-1 rounded-lg bg-[#2563EB] text-white text-xs font-semibold disabled:opacity-50"
+                          >
+                            {savingEdit ? 'Saving...' : 'Save'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
 
                     {c.isRegistered && c.contactUser ? (
                       <button

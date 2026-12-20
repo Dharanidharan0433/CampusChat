@@ -8,6 +8,9 @@ import {
   SendMessageSchema,
   SetCredentialSchema,
   computePasswordStrength,
+  formatFileSizeLabel,
+  formatFileTypeLabel,
+  normalizePhoneNumber,
   sha256HexSync,
 } from './index.js';
 
@@ -114,5 +117,25 @@ describe('@mca/shared schemas & password policy', () => {
         visibility: 'PUBLIC',
       }).success,
     ).toBe(true);
+  });
+
+  it('normalizes domestic/international phones cleanly and formats file types & sizes', () => {
+    expect(normalizePhoneNumber('98765 43210')).toBe('+919876543210');
+    expect(normalizePhoneNumber('09876543210')).toBe('+919876543210');
+    expect(normalizePhoneNumber('+91 (987) 654-3210')).toBe('+919876543210');
+    expect(normalizePhoneNumber('+1 (415) 555-0199')).toBe('+14155550199');
+    expect(normalizePhoneNumber('0044 7700 900077')).toBe('+447700900077');
+    expect(normalizePhoneNumber('1234')).toBeNull();
+
+    expect(formatFileTypeLabel('application/pdf', 'notes.pdf')).toBe('PDF');
+    expect(
+      formatFileTypeLabel(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'lab.docx',
+      ),
+    ).toBe('DOCX');
+    expect(formatFileTypeLabel('application/octet-stream', 'slides.pptx')).toBe('PPTX');
+    expect(formatFileSizeLabel(231 * 1024)).toBe('231 KB');
+    expect(formatFileSizeLabel(1.5 * 1024 * 1024)).toBe('1.5 MB');
   });
 });

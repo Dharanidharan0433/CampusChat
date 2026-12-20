@@ -1,13 +1,12 @@
 import type { Prisma } from '@prisma/client';
+import { normalizePhoneNumber } from '@mca/shared';
 import { prisma } from '../lib/prisma.js';
 import { publicUserSelect, serializeContact } from '../lib/serializers.js';
 import { getSocketServer } from './messaging.js';
 import { isBlockedBetween } from './permissions.js';
 
 export function normalizePhoneE164(phone?: string | null): string | null {
-  if (!phone) return null;
-  const cleaned = phone.trim().replace(/[\s()-]/g, '');
-  return /^\+[1-9]\d{6,14}$/.test(cleaned) ? cleaned : null;
+  return normalizePhoneNumber(phone);
 }
 
 export function normalizeEmailLower(email?: string | null): string | null {

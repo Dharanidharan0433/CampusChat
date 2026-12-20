@@ -29,7 +29,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AttachmentDTO, CommunityDTO, ConversationDTO, MessageDTO } from '@mca/shared';
+import { formatFileSizeLabel, formatFileTypeLabel, type AttachmentDTO, type CommunityDTO, type ConversationDTO, type MessageDTO } from '@mca/shared';
 import { apiFetch, resolveFileUrl, uploadFileAttachment } from '../lib/api';
 import { saveUploadedFileLocally } from '../lib/offlineFiles';
 import { AttachmentCard } from './AttachmentCard';
@@ -138,6 +138,7 @@ export function MessageArea({
   const [showSearch, setShowSearch] = useState(false);
   const [composerEmojiOpen, setComposerEmojiOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
   const [isScrolledUp, setIsScrolledUp] = useState(false);
@@ -164,6 +165,7 @@ export function MessageArea({
   const bottomRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<number | null>(null);
+  const lastTypingEmitRef = useRef<number>(0);
   const longPressTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -173,6 +175,11 @@ export function MessageArea({
       prevConvIdRef.current = conversation?.id ?? null;
       nearBottomRef.current = true;
       setIsScrolledUp(false);
+      lastTypingEmitRef.current = 0;
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
       bottomRef.current?.scrollIntoView?.({ behavior: 'auto' });
       return;
     }
@@ -185,15 +192,26 @@ export function MessageArea({
     }
   }, [conversation?.id, messages.length, pendingMessages.length]);
 
+  const onTypingChangeRef = useRef(onTypingChange);
+  useEffect(() => {
+    onTypingChangeRef.current = onTypingChange;
+  }, [onTypingChange]);
+
   useEffect(() => {
     return () => {
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      lastTypingEmitRef.current = 0;
+      onTypingChangeRef.current(false);
       if (recordIntervalRef.current) window.clearInterval(recordIntervalRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         recordCancelRef.current = true;
         mediaRecorderRef.current.stop();
       }
     };
-  }, []);
+  }, [conversation?.id]);
 
   const activeContextMenu =
     contextMenu && conversation && contextMenu.convId === conversation.id ? contextMenu : null;
@@ -320,11 +338,24 @@ export function MessageArea({
         }).catch(() => undefined);
       }, 900);
     }
-    onTypingChange(true);
-    if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
-    typingTimerRef.current = window.setTimeout(() => {
+    if (typingTimerRef.current) {
+      window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (!val.trim()) {
+      lastTypingEmitRef.current = 0;
       onTypingChange(false);
-    }, 1500);
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTypingEmitRef.current > 1400) {
+      lastTypingEmitRef.current = now;
+      onTypingChange(true);
+    }
+    typingTimerRef.current = window.setTimeout(() => {
+      lastTypingEmitRef.current = 0;
+      onTypingChange(false);
+    }, 2400);
   }
 
   async function startVoiceRecording() {
@@ -423,6 +454,11 @@ export function MessageArea({
     setAttachments([]);
     setReplyTo(null);
     setComposerEmojiOpen(false);
+    if (typingTimerRef.current) {
+      window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    lastTypingEmitRef.current = 0;
     onTypingChange(false);
 
     await onSendMessage({ body: bodyToSend, attachmentIds: attIds, replyToId: replyId });
@@ -745,10 +781,10 @@ export function MessageArea({
                         setContextMenu({ convId: conversation.id, msg, x: e.clientX, y: e.clientY });
                       }
                     }}
-                    className={`relative max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug ${
+                    className={`relative max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug border ${
                       isMine
-                        ? 'bg-[#2563EB] text-white'
-                        : 'surface-panel text-[var(--text-main)]'
+                        ? 'bg-[#E1ECFC] text-[#182230] border-[#CBD9F0] dark:bg-[#1E3A5F] dark:text-[#F1F5F9] dark:border-[#2C4E7E]'
+                        : 'bg-[#FFFFFF] text-[#182230] border-[#E2E8F0] dark:bg-[#20242C] dark:text-[#F1F5F9] dark:border-[#2E3440]'
                     }`}
                   >
                     {!isDeleted && (
@@ -787,11 +823,11 @@ export function MessageArea({
                         onClick={() => jumpToMessage(msg.replyTo!.id)}
                         className={`w-full text-left mb-1.5 px-2.5 py-1 rounded-lg text-xs border-l-2 hover:opacity-90 ${
                           isMine
-                            ? 'bg-white/15 border-white/70 text-blue-50'
+                            ? 'bg-[#D3E3FA]/70 border-[#2563EB] text-[#475569] dark:bg-[#162C4A] dark:border-blue-400 dark:text-slate-300'
                             : 'surface-subtle border-[#2563EB] text-[var(--text-muted)]'
                         }`}
                       >
-                        <div className="font-semibold">{msg.replyTo.senderDisplayName}</div>
+                        <div className="font-semibold text-[#2563EB] dark:text-blue-400">{msg.replyTo.senderDisplayName}</div>
                         <div className="truncate">{msg.replyTo.body}</div>
                       </button>
                     )}
@@ -835,11 +871,9 @@ export function MessageArea({
                                 onClick={() => void onVotePoll?.(msg.poll!.id, opt.id)}
                                 className={`w-full text-left rounded-xl px-3 py-2 border text-xs transition relative overflow-hidden ${
                                   opt.hasVoted
-                                    ? isMine
-                                      ? 'bg-white/25 border-white font-semibold'
-                                      : 'bg-blue-50 dark:bg-blue-950/60 border-[#2563EB] font-semibold'
+                                    ? 'bg-blue-50 dark:bg-blue-950/60 border-[#2563EB] font-semibold'
                                     : isMine
-                                      ? 'bg-white/10 border-white/25 hover:bg-white/20'
+                                      ? 'bg-white/70 border-[#BFD5F6] hover:bg-white dark:bg-[#162C4A] dark:border-[#2C4E7E]'
                                       : 'surface-subtle hover:opacity-90'
                                 }`}
                               >
@@ -870,13 +904,16 @@ export function MessageArea({
                                   <div key={att.id} className="space-y-1">
                                     <button
                                       type="button"
-                                      onClick={() => setLightboxImg({ url, name: att.originalName })}
+                                      onClick={() => {
+                                        setLightboxZoom(1);
+                                        setLightboxImg({ url, name: att.originalName });
+                                      }}
                                       className="block text-left focus:outline-none"
                                     >
                                       <img
                                         src={url}
                                         alt={att.originalName}
-                                        className="max-h-56 rounded-xl object-cover border border-white/20 hover:opacity-95 transition"
+                                        className="max-h-56 rounded-xl object-cover border border-[var(--border-color)] hover:opacity-95 transition"
                                       />
                                     </button>
                                   </div>
@@ -888,6 +925,7 @@ export function MessageArea({
                                   key={att.id}
                                   attachment={att}
                                   variant={isMine ? 'bubble-mine' : 'surface'}
+                                  isSender={isMine}
                                 />
                               );
                             })}
@@ -896,8 +934,8 @@ export function MessageArea({
                       </>
                     )}
 
-                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] opacity-85">
-                      {copiedId === msg.id && <span className="font-semibold">Copied</span>}
+                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-[#64748B] dark:text-slate-300">
+                      {copiedId === msg.id && <span className="font-semibold text-[#2563EB] dark:text-blue-400">Copied</span>}
                       {msg.editedAt && !isDeleted && <span>(edited)</span>}
                       <time dateTime={msg.createdAt}>
                         {new Date(msg.createdAt).toLocaleTimeString([], {
@@ -932,11 +970,11 @@ export function MessageArea({
                           }
                         >
                           {msg.receipts.readCount > 0 ? (
-                            <CheckCheck className="w-3.5 h-3.5 text-emerald-300" />
+                            <CheckCheck className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400" />
                           ) : msg.receipts.deliveredCount > 0 ? (
-                            <CheckCheck className="w-3.5 h-3.5" />
+                            <CheckCheck className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-300" />
                           ) : (
-                            <Check className="w-3.5 h-3.5" />
+                            <Check className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-300" />
                           )}
                         </span>
                       )}
@@ -975,18 +1013,18 @@ export function MessageArea({
         {/* Optimistic Sending / Failed Messages */}
         {pendingMessages.map((pm) => (
           <div key={pm.clientTempId} className="flex flex-col items-end mt-2">
-            <div className="max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-sm bg-[#2563EB]/80 text-white">
+            <div className="max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-sm border bg-[#E1ECFC]/80 text-[#182230] border-[#CBD9F0] dark:bg-[#1E3A5F]/80 dark:text-[#F1F5F9] dark:border-[#2C4E7E]">
               <p className="whitespace-pre-wrap break-words">{pm.body}</p>
-              <div className="mt-1 flex items-center justify-end gap-2 text-xs">
+              <div className="mt-1 flex items-center justify-end gap-2 text-xs text-[#64748B] dark:text-slate-300">
                 {pm.status === 'SENDING' ? (
                   <span className="inline-flex items-center gap-1"><Clock className="w-3 h-3" /> Sending...</span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 text-rose-200 font-semibold">
+                  <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-300 font-semibold">
                     <AlertCircle className="w-3 h-3" /> Failed to send
                     <button
                       type="button"
                       onClick={() => void onRetryPending(pm)}
-                      className="underline inline-flex items-center gap-0.5 text-white"
+                      className="underline inline-flex items-center gap-0.5 text-[#2563EB] dark:text-blue-300"
                     >
                       <RotateCcw className="w-3 h-3" /> Retry
                     </button>
@@ -1024,10 +1062,29 @@ export function MessageArea({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl flex items-center justify-between text-white pb-3"
+            className="w-full max-w-4xl flex items-center justify-between text-white pb-3 gap-2"
           >
             <span className="text-sm font-semibold truncate">{lightboxImg.name}</span>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                aria-label="Zoom out"
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25"
+              >
+                −
+              </button>
+              <span className="text-xs font-semibold tabular-nums min-w-[38px] text-center">
+                {Math.round(lightboxZoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxZoom((z) => Math.min(3, Number((z + 0.5).toFixed(1))))}
+                aria-label="Zoom in"
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25"
+              >
+                +
+              </button>
               <a
                 href={lightboxImg.url}
                 target="_blank"
@@ -1046,12 +1103,18 @@ export function MessageArea({
               </button>
             </div>
           </div>
-          <img
+          <div
             onClick={(e) => e.stopPropagation()}
-            src={lightboxImg.url}
-            alt={lightboxImg.name}
-            className="max-h-[82vh] max-w-full rounded-xl object-contain"
-          />
+            className="max-h-[82vh] max-w-full overflow-auto rounded-xl flex items-center justify-center"
+          >
+            <img
+              src={lightboxImg.url}
+              alt={lightboxImg.name}
+              onClick={() => setLightboxZoom((z) => (z > 1 ? 1 : 2))}
+              style={{ transform: `scale(${lightboxZoom})`, transformOrigin: 'center center' }}
+              className="max-h-[80vh] max-w-full rounded-xl object-contain transition-transform cursor-zoom-in"
+            />
+          </div>
         </div>
       )}
 
@@ -1380,14 +1443,30 @@ export function MessageArea({
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {attachments.map((att) => (
-              <div key={att.id} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/70 text-[#2563EB] dark:text-blue-300 text-xs">
-                <FileText className="w-3.5 h-3.5" />
-                <span className="max-w-[160px] truncate">{att.originalName}</span>
+              <div
+                key={att.id}
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-[#CBD9F0] bg-[#E1ECFC]/60 dark:bg-[#1E3A5F]/60 dark:border-[#2C4E7E] text-[#182230] dark:text-[#F1F5F9] text-xs"
+              >
+                {att.mimeType.startsWith('image/') ? (
+                  <img
+                    src={resolveFileUrl(att.url)}
+                    alt={att.originalName}
+                    className="w-7 h-7 rounded-md object-cover shrink-0"
+                  />
+                ) : (
+                  <FileText className="w-4 h-4 text-[#2563EB] dark:text-blue-300 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="max-w-[160px] truncate font-semibold">{att.originalName}</div>
+                  <div className="text-[10px] text-[#64748B] dark:text-slate-300">
+                    {formatFileTypeLabel(att.mimeType, att.originalName)} · {formatFileSizeLabel(att.sizeBytes)}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
                   aria-label="Remove attachment"
-                  className="p-0.5"
+                  className="p-0.5 text-[#64748B] hover:text-rose-600"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>

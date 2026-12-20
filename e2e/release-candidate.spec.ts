@@ -153,7 +153,9 @@ test.describe('CampusChat V6 Release Candidate E2E — Multi-Context, Contacts, 
 
     // Typing indicator live test
     await pageB.getByLabel('Message input').fill('Typing in progress...');
-    await expect(pageA.getByText(/Student Beta.*typing/i)).toBeVisible({ timeout: 8_000 });
+    await expect(pageA.getByRole('main').getByText(/Student Beta.*typing/i)).toBeVisible({
+      timeout: 8_000,
+    });
 
     // Offline / Reconnect recovery
     await ctxB.setOffline(true);

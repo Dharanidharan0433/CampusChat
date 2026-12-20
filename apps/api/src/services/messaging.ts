@@ -257,6 +257,17 @@ export async function createPersistedMessage(params: {
   }
 
   if (ioInstance) {
+    const typingStopPayload = {
+      conversationId: params.conversationId,
+      userId: params.senderId,
+      displayName: dto.sender.displayName,
+      isTyping: false,
+      at: Date.now(),
+    };
+    ioInstance.to(`conv:${params.conversationId}`).emit('typing:update', typingStopPayload);
+    for (const participant of otherParticipants) {
+      ioInstance.to(`user:${participant.userId}`).emit('typing:update', typingStopPayload);
+    }
     ioInstance.to(`conv:${params.conversationId}`).emit('message:new', {
       message: dto,
       clientTempId: params.clientTempId,

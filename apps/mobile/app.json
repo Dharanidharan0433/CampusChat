@@ -4,7 +4,7 @@
     "slug": "campuschat",
     "owner": "dharan0433s-team",
     "scheme": "campuschat",
-    "version": "2.2.1",
+    "version": "2.2.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.campuschat.mobile",
-      "versionCode": 5,
+      "versionCode": 6,
       "permissions": [
         "android.permission.READ_CONTACTS",
         "android.permission.POST_NOTIFICATIONS",

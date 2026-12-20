@@ -135,7 +135,10 @@ export function DetailsDrawer({
     queryKey: ['contacts'],
     queryFn: () => apiFetch<{ contacts: ContactDTO[] }>('/api/v1/contacts'),
     enabled: Boolean(
-      isDetailsOpen && (conversation?.type === 'GROUP' || Boolean(community?.id)),
+      isDetailsOpen &&
+        (conversation?.type === 'DIRECT' ||
+          conversation?.type === 'GROUP' ||
+          Boolean(community?.id)),
     ),
   });
 
@@ -480,6 +483,44 @@ export function DetailsDrawer({
                 {otherUser.institution && <div className="text-xs"><strong>Institution:</strong> {otherUser.institution}</div>}
                 {otherUser.department && <div className="text-xs"><strong>Department:</strong> {otherUser.department}</div>}
                 {otherUser.bio && <p className="text-xs text-[var(--text-muted)]">{otherUser.bio}</p>}
+                {(() => {
+                  const savedContact = (contactsQuery.data?.contacts ?? []).find(
+                    (c) => c.contactUserId === otherUser.id,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setMemberActionError(null);
+                        setActionSuccess(null);
+                        try {
+                          if (savedContact) {
+                            await apiFetch(`/api/v1/contacts/${savedContact.id}`, { method: 'DELETE' });
+                            setActionSuccess(`Removed ${otherUser.displayName} from saved contacts.`);
+                          } else {
+                            await apiFetch('/api/v1/contacts', {
+                              method: 'POST',
+                              body: JSON.stringify({
+                                displayName: otherUser.displayName,
+                                contactUserId: otherUser.id,
+                                ...(otherUser.phoneNumber ? { phoneNumber: otherUser.phoneNumber } : {}),
+                                ...(otherUser.email ? { email: otherUser.email } : {}),
+                              }),
+                            });
+                            setActionSuccess(`Saved ${otherUser.displayName} to your contacts.`);
+                          }
+                          await queryClient.invalidateQueries({ queryKey: ['contacts'] });
+                        } catch (err) {
+                          setMemberActionError(err instanceof Error ? err.message : 'Unable to update contacts');
+                        }
+                      }}
+                      className="flex items-center justify-center gap-2 w-full min-h-[42px] py-2 rounded-lg border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 text-[#2563EB]" />
+                      {savedContact ? 'Remove from Contacts' : 'Save to Contacts'}
+                    </button>
+                  );
+                })()}
                 <div className="pt-2 flex flex-col gap-2">
                   <button
                     type="button"

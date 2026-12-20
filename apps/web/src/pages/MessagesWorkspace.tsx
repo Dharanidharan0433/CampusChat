@@ -25,6 +25,7 @@ import {
 import type {
   CommunityDTO,
   ContactDTO,
+  ContactLookupResultDTO,
   ConversationDTO,
   MessageDTO,
   ReportTargetType,
@@ -60,6 +61,7 @@ export function MessagesWorkspace({
   const {
     user,
     onlineUsers,
+    typingByConv,
     pendingByConv,
     addPendingMessage,
     markPendingFailed,
@@ -155,8 +157,11 @@ export function MessagesWorkspace({
   const hideSingleChannelSidebar = Boolean(
     embeddedCommunityId && (activeCommunity?.channels.length ?? 0) <= 1,
   );
-  const [groupJoinCode, setGroupJoinCode] = useState('');
-  const [groupJoinError, setGroupJoinError] = useState<string | null>(null);
+  const [lookupInput, setLookupInput] = useState('');
+  const [lookupResult, setLookupResult] = useState<ContactLookupResultDTO | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [newChatFilter, setNewChatFilter] = useState('');
 
   const messagesQuery = useQuery({
     queryKey: ['messages', activeConvId],
@@ -701,10 +706,24 @@ export function MessagesWorkspace({
                             )}
                           </div>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm text-[var(--text-muted)] truncate">
-                              {conv.notificationsMuted && '🔇 '}
-                              {conv.lastMessage?.body || `${conv.participants.length} members`}
-                            </span>
+                            {(() => {
+                              const convTyping = (typingByConv[conv.id] ?? []).filter((t) => t.userId !== user?.id);
+                              if (convTyping.length > 0) {
+                                return (
+                                  <span className="text-sm text-[#2563EB] dark:text-blue-400 font-semibold truncate">
+                                    {convTyping.length === 1
+                                      ? `${convTyping[0]!.displayName.split(' ')[0]} is typing...`
+                                      : `${convTyping.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...`}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="text-sm text-[var(--text-muted)] truncate">
+                                  {conv.notificationsMuted && '🔇 '}
+                                  {conv.lastMessage?.body || `${conv.participants.length} members`}
+                                </span>
+                              );
+                            })()}
                             {conv.unreadCount > 0 && (
                               <span className="px-2 py-0.5 rounded-full bg-[#2563EB] text-white text-xs font-bold">
                                 {conv.unreadCount}
@@ -1118,48 +1137,124 @@ export function MessagesWorkspace({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                setGroupJoinError(null);
-                if (!groupJoinCode.trim()) return;
+                setLookupError(null);
+                setLookupResult(null);
+                if (!lookupInput.trim()) return;
+                setLookupBusy(true);
                 try {
-                  const res = await apiFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/join-by-code', {
+                  const res = await apiFetch<ContactLookupResultDTO>('/api/v1/contacts/lookup', {
                     method: 'POST',
-                    body: JSON.stringify({ code: groupJoinCode.trim() }),
+                    body: JSON.stringify({ identifier: lookupInput.trim() }),
                   });
-                  setGroupJoinCode('');
-                  setShowNewChatModal(false);
-                  await queryClient.invalidateQueries({ queryKey: ['conversations'] });
-                  selectConversation(res.conversation.id);
+                  setLookupResult(res);
                 } catch (err) {
-                  setGroupJoinError(err instanceof Error ? err.message : 'Unable to join group');
+                  setLookupError(err instanceof Error ? err.message : 'Unable to search this number');
+                } finally {
+                  setLookupBusy(false);
                 }
               }}
-              className="flex gap-1.5"
+              className="space-y-2"
             >
-              <input
-                value={groupJoinCode}
-                onChange={(e) => setGroupJoinCode(e.target.value)}
-                placeholder="Join group with invite code..."
-                aria-label="Group invite code"
-                className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-              />
-              <button type="submit" className="px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]">
-                Join
-              </button>
+              <label htmlFor="direct-lookup-input" className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Find by Phone Number or Email
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  id="direct-lookup-input"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  placeholder="+91 98765 43210 or verified email"
+                  aria-label="Find person by phone number or email"
+                  className="flex-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={lookupBusy || !lookupInput.trim()}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {lookupBusy ? 'Searching...' : 'Find'}
+                </button>
+              </div>
+              {lookupError && <div className="text-xs text-rose-500">{lookupError}</div>}
+              {lookupResult && lookupResult.status === 'FOUND' && lookupResult.user && (
+                <div className="surface-subtle rounded-xl p-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar name={lookupResult.user.displayName} src={lookupResult.user.avatarUrl} size="sm" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm truncate">{lookupResult.user.displayName}</div>
+                      <div className="text-xs text-[var(--text-muted)] truncate">
+                        {lookupResult.savedContactId ? 'Saved contact' : 'Not saved · Verified account'}
+                      </div>
+                    </div>
+                  </div>
+                  {lookupResult.canDirectMessage ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await apiFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/direct', {
+                          method: 'POST',
+                          body: JSON.stringify({ targetUserId: lookupResult.user!.id }),
+                        });
+                        setShowNewChatModal(false);
+                        setLookupInput('');
+                        setLookupResult(null);
+                        await queryClient.invalidateQueries({ queryKey: ['conversations'] });
+                        selectConversation(res.conversation.id);
+                      }}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold shrink-0"
+                    >
+                      Chat
+                    </button>
+                  ) : (
+                    <span className="text-xs text-[var(--text-muted)]">Messaging restricted</span>
+                  )}
+                </div>
+              )}
+              {lookupResult && lookupResult.status === 'UNAVAILABLE' && (
+                <div className="surface-subtle rounded-xl p-2.5 text-xs text-[var(--text-muted)]">
+                  {lookupResult.reason ?? 'Account not available for direct discovery.'}
+                </div>
+              )}
             </form>
-            {groupJoinError && <div className="text-xs text-rose-500">{groupJoinError}</div>}
+
+            <input
+              value={newChatFilter}
+              onChange={(e) => setNewChatFilter(e.target.value)}
+              placeholder="Search saved contacts by name or phone..."
+              aria-label="Filter saved contacts"
+              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+            />
             <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
               Saved Contacts
             </div>
             <div className="flex-1 overflow-y-auto space-y-1.5">
               {contactsQuery.isLoading ? (
                 <div className="text-sm text-[var(--text-muted)] p-3">Loading contacts...</div>
-              ) : !(contactsQuery.data?.contacts?.filter((c) => c.isRegistered && c.contactUser).length) ? (
+              ) : !(contactsQuery.data?.contacts?.filter((c) => {
+                  if (!c.isRegistered || !c.contactUser) return false;
+                  const q = newChatFilter.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    c.displayName.toLowerCase().includes(q) ||
+                    (c.phoneNumber ?? '').toLowerCase().includes(q) ||
+                    (c.email ?? '').toLowerCase().includes(q)
+                  );
+                }).length) ? (
                 <div className="text-sm text-[var(--text-muted)] p-3 surface-subtle rounded-xl">
-                  No CampusChat contacts saved yet. Add a friend by phone number, email, or invite link.
+                  No saved contacts matched. Search by exact phone number or email above, or add a contact.
                 </div>
               ) : (
                 contactsQuery.data.contacts
-                  .filter((c) => c.isRegistered && c.contactUser)
+                  .filter((c) => {
+                    if (!c.isRegistered || !c.contactUser) return false;
+                    const q = newChatFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      c.displayName.toLowerCase().includes(q) ||
+                      (c.phoneNumber ?? '').toLowerCase().includes(q) ||
+                      (c.email ?? '').toLowerCase().includes(q)
+                    );
+                  })
                   .map((c) => (
                     <button
                       key={c.id}
@@ -1182,6 +1277,7 @@ export function MessagesWorkspace({
                           {c.phoneNumber || c.email || `@${c.contactUser!.username}`}
                         </div>
                       </div>
+                      <span className="text-xs font-semibold text-[#2563EB]">Chat</span>
                     </button>
                   ))
               )}

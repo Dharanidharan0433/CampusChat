@@ -532,6 +532,63 @@ export function resolveUploadMimeType(
   return normalized || null;
 }
 
+export function normalizePhoneNumber(raw?: string | null, defaultCountryCode = '+91'): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/[\s()-]/g, '');
+  if (cleaned.startsWith('00')) {
+    const intl = `+${cleaned.slice(2)}`;
+    return /^\+[1-9]\d{6,14}$/.test(intl) ? intl : null;
+  }
+  if (cleaned.startsWith('+')) {
+    return /^\+[1-9]\d{6,14}$/.test(cleaned) ? cleaned : null;
+  }
+  const digits = cleaned.replace(/\D/g, '');
+  if (!digits) return null;
+  // Handle domestic 10-digit mobile numbers or leading 0 domestic trunk format (e.g. 09876543210 -> +919876543210)
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    return `${defaultCountryCode}${digits}`;
+  }
+  if (digits.length === 11 && digits.startsWith('0') && /^0[6-9]\d{9}$/.test(digits)) {
+    return `${defaultCountryCode}${digits.slice(1)}`;
+  }
+  // E.g. 919876543210 or 14155551234 -> +...
+  if (digits.length >= 10 && digits.length <= 15 && /^[1-9]\d{9,14}$/.test(digits)) {
+    return `+${digits}`;
+  }
+  return null;
+}
+
+export function formatFileTypeLabel(mimeType?: string | null, fileName?: string | null): string {
+  const mime = (mimeType ?? '').toLowerCase();
+  const ext = fileName?.includes('.') ? fileName.split('.').pop()?.toUpperCase() ?? '' : '';
+  if (mime === 'application/pdf' || ext === 'PDF') return 'PDF';
+  if (mime.includes('wordprocessingml') || mime === 'application/msword' || ext === 'DOCX' || ext === 'DOC') {
+    return ext === 'DOC' ? 'DOC' : 'DOCX';
+  }
+  if (mime.includes('presentationml') || mime === 'application/vnd.ms-powerpoint' || ext === 'PPTX' || ext === 'PPT') {
+    return ext === 'PPT' ? 'PPT' : 'PPTX';
+  }
+  if (mime.includes('spreadsheetml') || mime === 'application/vnd.ms-excel' || ext === 'XLSX' || ext === 'XLS') {
+    return ext === 'XLS' ? 'XLS' : 'XLSX';
+  }
+  if (mime === 'text/csv' || ext === 'CSV') return 'CSV';
+  if (mime === 'text/plain' || ext === 'TXT') return 'TXT';
+  if (mime.includes('zip') || ext === 'ZIP') return 'ZIP';
+  if (mime.startsWith('image/')) return ext || 'Image';
+  if (mime.startsWith('audio/')) return ext || 'Audio';
+  if (mime.startsWith('video/')) return ext || 'Video';
+  return ext || 'Document';
+}
+
+export function formatFileSizeLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 // ======================== AUTH & PROFILE SCHEMAS ========================
 
 export const PasswordSchema = z
@@ -632,7 +689,7 @@ export const VerifyEmailSchema = z.object({
 export const E164PhoneSchema = z
   .string()
   .trim()
-  .transform((val) => val.replace(/[\s()-]/g, ''))
+  .transform((val) => normalizePhoneNumber(val) ?? val.replace(/[\s()-]/g, ''))
   .pipe(z.string().regex(/^\+[1-9]\d{6,14}$/, 'Enter a valid phone number in E.164 format (e.g. +919876543210)'));
 
 export const OtpPurposeSchema = z.enum([
@@ -1124,6 +1181,17 @@ export const AddContactSchema = z.object({
   displayName: z.string().trim().min(1).max(80),
   phoneNumber: E164PhoneSchema.optional(),
   email: z.string().trim().email().max(255).toLowerCase().optional(),
+  contactUserId: z.string().uuid().optional(),
+});
+
+export const UpdateContactSchema = z.object({
+  displayName: z.string().trim().min(1).max(80),
+  phoneNumber: E164PhoneSchema.nullable().optional(),
+  email: z.string().trim().email().max(255).toLowerCase().nullable().optional(),
+});
+
+export const LookupContactSchema = z.object({
+  identifier: z.string().trim().min(3).max(255),
 });
 
 export const SyncContactsSchema = z.object({
@@ -1651,6 +1719,15 @@ export interface ContactDTO {
   createdAt: string;
 }
 
+export interface ContactLookupResultDTO {
+  status: 'FOUND' | 'UNAVAILABLE';
+  matchedBy?: 'PHONE' | 'EMAIL' | null;
+  user: PublicUserDTO | null;
+  canDirectMessage: boolean;
+  savedContactId: string | null;
+  reason?: string | null;
+}
+
 export interface ContactRequestDTO {
   id: string;
   status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED';
@@ -1778,7 +1855,13 @@ export interface ServerToClientEvents {
     messageId: string;
     reactions: MessageReactionSummary[];
   }) => void;
-  'typing:update': (payload: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => void;
+  'typing:update': (payload: {
+    conversationId: string;
+    userId: string;
+    displayName: string;
+    isTyping: boolean;
+    at?: number;
+  }) => void;
   'receipt:update': (payload: {
     conversationId: string;
     userId: string;

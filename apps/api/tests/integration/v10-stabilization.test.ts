@@ -1,8 +1,11 @@
+import http from 'node:http';
 import crypto from 'node:crypto';
 import request from 'supertest';
+import { io as ioClient } from 'socket.io-client';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.js';
 import { prisma } from '../../src/lib/prisma.js';
+import { attachSocketServer } from '../../src/socket/index.js';
 
 const app = createApp();
 
@@ -249,5 +252,158 @@ describe('V10 Functional Stabilization (Uploads, Idempotency, Avatar Sync & Reti
       .send({ body: 'Any syllabus change?' })
       .expect(410);
     expect(rep.body.error.code).toBe('REPLIES_RETIRED');
+  });
+
+  it('V11: supports direct phone/email discovery without saving contact, enforces verified-phone ownership, edits contacts safely, and clears stale typing on send/disconnect', async () => {
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const alice = await createVerifiedUser(`v11a-${suffix}`);
+    const bob = await createVerifiedUser(`v11b-${suffix}`);
+    const charlie = await createVerifiedUser(`v11c-${suffix}`);
+
+    // Unverified phone must NOT be discoverable via lookup even if phoneDiscoverable=true
+    const bobPhone = `+91987${String(Date.now()).slice(-7)}`;
+    await prisma.user.update({
+      where: { id: bob.user.id },
+      data: { phoneNumber: bobPhone, phoneVerifiedAt: null, phoneDiscoverable: true },
+    });
+    const unverifiedLookup = await request(app)
+      .post('/api/v1/contacts/lookup')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ identifier: bobPhone })
+      .expect(200);
+    expect(unverifiedLookup.body.status).toBe('UNAVAILABLE');
+
+    // Partial phone query must fail exact validation
+    await request(app)
+      .post('/api/v1/contacts/lookup')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ identifier: '9876' })
+      .expect(400);
+
+    // Verified phone + discoverable user IS matched via normalized spaces/hyphens format
+    await prisma.user.update({
+      where: { id: bob.user.id },
+      data: { phoneVerifiedAt: new Date(), phoneDiscoverable: true },
+    });
+    const spacedPhone = `${bobPhone.slice(0, 3)} ${bobPhone.slice(3, 8)}-${bobPhone.slice(8)}`;
+    const verifiedLookup = await request(app)
+      .post('/api/v1/contacts/lookup')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ identifier: spacedPhone })
+      .expect(200);
+    expect(verifiedLookup.body.status).toBe('FOUND');
+    expect(verifiedLookup.body.user.id).toBe(bob.user.id);
+    expect(verifiedLookup.body.canDirectMessage).toBe(true);
+    expect(verifiedLookup.body.savedContactId).toBeNull();
+
+    // Start direct conversation with unsaved Bob concurrently -> only 1 conversation created
+    const [dm1, dm2] = await Promise.all([
+      request(app)
+        .post('/api/v1/conversations/direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ targetUserId: bob.user.id }),
+      request(app)
+        .post('/api/v1/conversations/direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ targetUserId: bob.user.id }),
+    ]);
+    expect(dm1.status).toBe(201);
+    expect(dm2.status).toBe(201);
+    expect(dm1.body.conversation.id).toBe(dm2.body.conversation.id);
+    const convId = dm1.body.conversation.id as string;
+
+    // Unsaved Bob receives and replies cleanly; Alice saves Bob from contactUserId, edits name, then removes contact -> conversation remains intact!
+    await request(app)
+      .post(`/api/v1/conversations/${convId}/messages`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ body: 'Hi Alice without saving contact!' })
+      .expect(201);
+
+    const saved = await request(app)
+      .post('/api/v1/contacts')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ displayName: 'Bob Unedited', contactUserId: bob.user.id })
+      .expect(201);
+
+    const edited = await request(app)
+      .patch(`/api/v1/contacts/${saved.body.contact.id}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ displayName: 'Bob Updated' })
+      .expect(200);
+    expect(edited.body.contact.displayName).toBe('Bob Updated');
+
+    await request(app)
+      .delete(`/api/v1/contacts/${saved.body.contact.id}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+
+    const msgsStillThere = await request(app)
+      .get(`/api/v1/conversations/${convId}/messages`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(msgsStillThere.body.messages.some((m: { body: string }) => m.body === 'Hi Alice without saving contact!')).toBe(true);
+
+    // Blocked user & allowDirectMessages=false must not be discoverable/messageable
+    await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .send({ allowDirectMessages: false })
+      .expect(200);
+    const restrictedLookup = await request(app)
+      .post('/api/v1/contacts/lookup')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ identifier: charlie.user.email })
+      .expect(200);
+    expect(restrictedLookup.body.canDirectMessage).toBe(false);
+
+    // Real Socket.IO typing auto-clear on message:send and disconnect + latency check
+    const server = http.createServer(app);
+    attachSocketServer(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    const wsUrl = `http://127.0.0.1:${addr.port}`;
+
+    const aliceSock = ioClient(wsUrl, { auth: { token: alice.token }, transports: ['websocket'] });
+    const bobSock = ioClient(wsUrl, { auth: { token: bob.token }, transports: ['websocket'] });
+
+    try {
+      await Promise.all([
+        new Promise<void>((r) => aliceSock.on('connect', r)),
+        new Promise<void>((r) => bobSock.on('connect', r)),
+      ]);
+      await new Promise<void>((r) => aliceSock.emit('conversation:join', { conversationId: convId }, () => r()));
+      await new Promise<void>((r) => bobSock.emit('conversation:join', { conversationId: convId }, () => r()));
+
+      const typingEvents: Array<{ isTyping: boolean; at?: number }> = [];
+      bobSock.on('typing:update', (evt: { isTyping: boolean; at?: number }) => typingEvents.push(evt));
+
+      aliceSock.emit('typing:start', { conversationId: convId });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(typingEvents.some((e) => e.isTyping === true)).toBe(true);
+
+      const sendStartedAt = Date.now();
+      await new Promise<void>((resolve, reject) => {
+        aliceSock.emit(
+          'message:send',
+          { conversationId: convId, body: 'Clear typing on send', clientTempId: `t-v11-${suffix}` },
+          (ack: { ok: boolean }) => (ack.ok ? resolve() : reject(new Error('ack failed'))),
+        );
+      });
+      const ackMs = Date.now() - sendStartedAt;
+      expect(ackMs).toBeLessThan(2000);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(typingEvents[typingEvents.length - 1]?.isTyping).toBe(false);
+
+      // Emit typing:start then disconnect Alice -> Bob receives automatic typing stop
+      aliceSock.emit('typing:start', { conversationId: convId });
+      await new Promise((r) => setTimeout(r, 100));
+      aliceSock.disconnect();
+      await new Promise((r) => setTimeout(r, 150));
+      expect(typingEvents[typingEvents.length - 1]?.isTyping).toBe(false);
+    } finally {
+      aliceSock.disconnect();
+      bobSock.disconnect();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

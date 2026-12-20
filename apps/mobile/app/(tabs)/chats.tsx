@@ -16,7 +16,7 @@ import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
-import type { ContactDTO, ConversationDTO, MessageDTO } from '@mca/shared';
+import type { ContactDTO, ContactLookupResultDTO, ConversationDTO, MessageDTO } from '@mca/shared';
 import { AuthenticatedImage, CampusChatBrandMark, UserAvatar } from '../../src/components/BrandHeader';
 import { mobileFetch, MobileApiError, uploadMobileFile } from '../../src/lib/api';
 import {
@@ -65,7 +65,10 @@ export default function ChatsScreen() {
   const [groupTitle, setGroupTitle] = useState('');
   const [groupAvatarUrl, setGroupAvatarUrl] = useState<string | null>(null);
   const [uploadingGroupPhoto, setUploadingGroupPhoto] = useState(false);
-  const [joinGroupCode, setJoinGroupCode] = useState('');
+  const [lookupInput, setLookupInput] = useState('');
+  const [lookupResult, setLookupResult] = useState<ContactLookupResultDTO | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [peopleSearch, setPeopleSearch] = useState('');
   const [selectedPeers, setSelectedPeers] = useState<string[]>([]);
   const [menuConv, setMenuConv] = useState<ConversationDTO | null>(null);
@@ -286,23 +289,21 @@ export default function ChatsScreen() {
     }
   }
 
-  async function handleJoinGroupByCode() {
-    if (!joinGroupCode.trim()) return;
-    setErrorMsg(null);
-    setBusyAction(true);
+  async function handleLookupPerson() {
+    if (!lookupInput.trim() || lookupBusy) return;
+    setLookupError(null);
+    setLookupResult(null);
+    setLookupBusy(true);
     try {
-      const res = await mobileFetch<{ conversation: ConversationDTO }>('/api/v1/conversations/join-by-code', {
+      const res = await mobileFetch<ContactLookupResultDTO>('/api/v1/contacts/lookup', {
         method: 'POST',
-        body: JSON.stringify({ code: joinGroupCode.trim() }),
+        body: JSON.stringify({ identifier: lookupInput.trim() }),
       });
-      setJoinGroupCode('');
-      setShowNewModal(null);
-      await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
-      router.push({ pathname: '/chat/[id]', params: { id: res.conversation.id, title: res.conversation.title ?? 'Group' } });
+      setLookupResult(res);
     } catch (err) {
-      setErrorMsg(err instanceof MobileApiError ? err.message : 'Unable to join group invite');
+      setLookupError(err instanceof MobileApiError ? err.message : 'Unable to look up user');
     } finally {
-      setBusyAction(false);
+      setLookupBusy(false);
     }
   }
 
@@ -566,7 +567,11 @@ export default function ChatsScreen() {
             const isOnline = other ? Boolean(onlineUsers[other.id] ?? other.isOnline) : false;
             const typingList = (typingByConv[item.id] ?? []).filter((t) => t.userId !== user?.id);
             const typingLabel =
-              typingList.length > 0 ? `${typingList.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...` : '';
+              typingList.length > 0
+                ? typingList.length === 1
+                  ? `${typingList[0]!.displayName.split(' ')[0]} is typing...`
+                  : `${typingList.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...`
+                : '';
             const isMuted =
               Boolean(item.notificationsMuted) ||
               Boolean(item.mutedUntil && new Date(item.mutedUntil) > new Date());
@@ -846,29 +851,92 @@ export default function ChatsScreen() {
               />
             </View>
           ) : (
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <TextInput
-                value={joinGroupCode}
-                onChangeText={setJoinGroupCode}
-                autoCapitalize="characters"
-                placeholder="Join group with invite code..."
-                placeholderTextColor={colors.muted}
-                style={[styles.modalInput, { flex: 1, color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
-              />
-              <Pressable
-                onPress={() => void handleJoinGroupByCode()}
-                disabled={busyAction || !joinGroupCode.trim()}
-                style={[styles.newBtn, { backgroundColor: colors.subtle, borderWidth: 1, borderColor: colors.border, width: 72 }]}
-              >
-                <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>Join</Text>
-              </Pressable>
+            <View style={{ gap: 8 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: colors.muted, letterSpacing: 0.4 }}>
+                FIND BY PHONE NUMBER OR EMAIL
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TextInput
+                  value={lookupInput}
+                  onChangeText={setLookupInput}
+                  autoCapitalize="none"
+                  placeholder="+91 98765 43210 or verified email"
+                  placeholderTextColor={colors.muted}
+                  style={[styles.modalInput, { flex: 1, color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
+                />
+                <Pressable
+                  onPress={() => void handleLookupPerson()}
+                  disabled={lookupBusy || !lookupInput.trim()}
+                  style={[styles.newBtn, { backgroundColor: colors.primary, width: 72, opacity: lookupBusy || !lookupInput.trim() ? 0.6 : 1 }]}
+                >
+                  <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 14 }}>
+                    {lookupBusy ? '...' : 'Find'}
+                  </Text>
+                </Pressable>
+              </View>
+              {lookupError && <Text style={{ color: colors.danger, fontSize: 12 }}>{lookupError}</Text>}
+              {lookupResult && lookupResult.status === 'FOUND' && lookupResult.user && (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: 10,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.surface,
+                  }}
+                >
+                  <UserAvatar name={lookupResult.user.displayName} uri={lookupResult.user.avatarUrl} size={40} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
+                      {lookupResult.user.displayName}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>
+                      {lookupResult.savedContactId ? 'Saved contact' : 'Verified account · Not saved'}
+                    </Text>
+                  </View>
+                  {lookupResult.canDirectMessage ? (
+                    <Pressable
+                      onPress={async () => {
+                        const res = await mobileFetch<{ conversation: ConversationDTO }>(
+                          '/api/v1/conversations/direct',
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({ targetUserId: lookupResult.user!.id }),
+                          },
+                        );
+                        setShowNewModal(null);
+                        setLookupInput('');
+                        setLookupResult(null);
+                        await queryClient.invalidateQueries({ queryKey: ['mobile-conversations'] });
+                        router.push({
+                          pathname: '/chat/[id]',
+                          params: { id: res.conversation.id, title: lookupResult.user!.displayName },
+                        });
+                      }}
+                      style={{ backgroundColor: colors.primary, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 }}
+                    >
+                      <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13 }}>Chat</Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>Restricted</Text>
+                  )}
+                </View>
+              )}
+              {lookupResult && lookupResult.status === 'UNAVAILABLE' && (
+                <Text style={{ color: colors.muted, fontSize: 12 }}>
+                  {lookupResult.reason ?? 'Account unavailable for discovery.'}
+                </Text>
+              )}
             </View>
           )}
 
           <TextInput
             value={peopleSearch}
             onChangeText={setPeopleSearch}
-            placeholder="Filter saved contacts..."
+            placeholder="Search saved contacts by name or phone..."
             placeholderTextColor={colors.muted}
             style={[styles.modalInput, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
           />

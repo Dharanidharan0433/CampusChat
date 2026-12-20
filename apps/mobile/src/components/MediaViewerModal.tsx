@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, SafeAreaView, Share, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Pressable, SafeAreaView, ScrollView, Share, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { AttachmentDTO } from '@mca/shared';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
@@ -31,6 +31,7 @@ export function ImageLightboxModal({
   onClose: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
 
   if (!visible || !uri) return null;
 
@@ -84,6 +85,20 @@ export function ImageLightboxModal({
           </Pressable>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Pressable
+              onPress={() => setZoomed((z) => !z)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: 'rgba(255,255,255,0.14)',
+              }}
+              accessibilityLabel={zoomed ? 'Reset image zoom' : 'Zoom image'}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                {zoomed ? '1×' : '2×'}
+              </Text>
+            </Pressable>
+            <Pressable
               onPress={() => void handleSaveImage()}
               disabled={saving}
               style={{ padding: 6 }}
@@ -108,13 +123,22 @@ export function ImageLightboxModal({
             </Pressable>
           </View>
         </View>
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 12 }}>
-          <AuthenticatedImage
-            uri={uri}
-            style={{ width: '100%', height: '82%' }}
-            resizeMode="contain"
-          />
-        </View>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 12 }}
+          maximumZoomScale={3}
+          minimumZoomScale={1}
+          centerContent
+          horizontal={zoomed}
+        >
+          <Pressable onPress={() => setZoomed((z) => !z)} style={{ alignItems: 'center', justifyContent: 'center' }}>
+            <AuthenticatedImage
+              uri={uri}
+              style={zoomed ? { width: 640, height: 640 } : { width: 340, height: 480 }}
+              resizeMode="contain"
+            />
+          </Pressable>
+        </ScrollView>
       </SafeAreaView>
     </Modal>
   );

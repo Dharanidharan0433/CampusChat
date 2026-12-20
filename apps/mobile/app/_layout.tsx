@@ -65,7 +65,11 @@ export default function RootLayout() {
     let lastResumeRefreshAt = 0;
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && mounted) {
+      if (nextState !== 'active') {
+        useMobileStore.getState().clearAllTyping();
+        return;
+      }
+      if (mounted) {
         void connectMobileSocket(user.id);
         if (Date.now() - lastResumeRefreshAt > 60_000) {
           lastResumeRefreshAt = Date.now();
@@ -82,6 +86,9 @@ export default function RootLayout() {
 
       const onMessageNew = (payload: { message: MessageDTO; clientTempId?: string }) => {
         const convId = payload.message.conversationId;
+        useMobileStore
+          .getState()
+          .setTyping(convId, payload.message.senderId, payload.message.sender.displayName, false, Date.now());
         const matchTempId = payload.clientTempId ?? payload.message.clientMessageId ?? null;
         if (matchTempId) {
           void removeOutboundMessage(matchTempId).catch(() => undefined);
@@ -216,8 +223,18 @@ export default function RootLayout() {
         useMobileStore.getState().setUserPresence(evt.userId, evt.status === 'ONLINE');
       };
 
-      const onTypingUpdate = (evt: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => {
-        useMobileStore.getState().setTyping(evt.conversationId, evt.userId, evt.displayName, evt.isTyping);
+      const onTypingUpdate = (evt: {
+        conversationId: string;
+        userId: string;
+        displayName: string;
+        isTyping: boolean;
+        at?: number;
+      }) => {
+        useMobileStore.getState().setTyping(evt.conversationId, evt.userId, evt.displayName, evt.isTyping, evt.at);
+      };
+
+      const onDisconnect = () => {
+        useMobileStore.getState().clearAllTyping();
       };
 
       const onContactsUpdated = () => {
@@ -236,6 +253,7 @@ export default function RootLayout() {
       socket.on('conversation:deleted', onConversationUpdated);
       socket.on('presence:update', onPresenceUpdate);
       socket.on('typing:update', onTypingUpdate);
+      socket.on('disconnect', onDisconnect);
       socket.on('contacts:updated', onContactsUpdated);
       socket.on('notification:new', onNotification);
       socket.on('announcement:new', onAnnouncementSync);
@@ -253,6 +271,7 @@ export default function RootLayout() {
         socket.off('conversation:deleted', onConversationUpdated);
         socket.off('presence:update', onPresenceUpdate);
         socket.off('typing:update', onTypingUpdate);
+        socket.off('disconnect', onDisconnect);
         socket.off('contacts:updated', onContactsUpdated);
         socket.off('notification:new', onNotification);
         socket.off('announcement:new', onAnnouncementSync);

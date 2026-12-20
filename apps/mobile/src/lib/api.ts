@@ -119,7 +119,10 @@ export async function mobileFetch<T>(
   path: string,
   options: RequestInit = {},
   retryOnUnauthorized = true,
+  transientAttempt = 0,
 ): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const isIdempotent = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
   const token = await getAccessToken();
   const headers = new Headers(options.headers);
   headers.set('X-Auth-Mode', 'bearer');
@@ -130,10 +133,25 @@ export async function mobileFetch<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      ...options,
+      method,
+      headers,
+    });
+  } catch (networkErr) {
+    if (isIdempotent && transientAttempt < 2 && !options.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 700 * (transientAttempt + 1)));
+      return mobileFetch<T>(path, options, retryOnUnauthorized, transientAttempt + 1);
+    }
+    throw networkErr;
+  }
+
+  if ([502, 503, 504].includes(response.status) && isIdempotent && transientAttempt < 2 && !options.signal?.aborted) {
+    await new Promise((r) => setTimeout(r, 800 * (transientAttempt + 1)));
+    return mobileFetch<T>(path, options, retryOnUnauthorized, transientAttempt + 1);
+  }
 
   if (
     response.status === 401 &&
@@ -144,7 +162,7 @@ export async function mobileFetch<T>(
   ) {
     const freshAccess = await rotateMobileTokens();
     if (freshAccess) {
-      return mobileFetch<T>(path, options, false);
+      return mobileFetch<T>(path, options, false, transientAttempt);
     }
   }
 

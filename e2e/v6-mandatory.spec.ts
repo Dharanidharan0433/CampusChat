@@ -133,11 +133,29 @@ test.describe('CampusChat V6 Mandatory 3-Session Verification Suite', () => {
     const inviteCode = (await groupCodeEl.innerText()).trim();
     expect(inviteCode).toMatch(/^CC-GRP-/);
 
-    // Session 2 joins via invite code in + New Chat
+    // Session 2 joins via group invite code API (New Chat keeps only contacts, exact phone lookup, New Group & Add Contact)
     await page2.goto('/chats');
-    await page2.getByRole('button', { name: /New Chat/i }).click();
-    await page2.getByLabel('Group invite code').fill(inviteCode);
-    await page2.getByRole('button', { name: 'Join', exact: true }).click();
+    const joinStatus = await page2.evaluate(async (code) => {
+      const csrfMatch = document.cookie.match(/(?:^|;\s*)mca_csrf=([^;]+)/);
+      const csrf = csrfMatch ? decodeURIComponent(csrfMatch[1]) : '';
+      const res = await fetch('/api/v1/conversations/join-by-code', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+        },
+        body: JSON.stringify({ code }),
+      });
+      return res.status;
+    }, inviteCode);
+    expect(joinStatus).toBe(200);
+    await page2.reload();
+    await page2
+      .getByRole('complementary', { name: /conversation and community list/i })
+      .getByRole('button', { name: new RegExp(`Solo Research ${suffix}`) })
+      .first()
+      .click();
     await expect(page2.getByRole('heading', { name: `Solo Research ${suffix}` })).toBeVisible({
       timeout: 10_000,
     });

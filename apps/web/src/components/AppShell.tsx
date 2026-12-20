@@ -83,6 +83,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       message: MessageDTO;
       clientTempId?: string;
     }) => {
+      useAppStore
+        .getState()
+        .setTyping(
+          message.conversationId,
+          message.senderId,
+          message.sender.displayName,
+          false,
+          Date.now(),
+        );
       const matchedTempId = clientTempId ?? message.clientMessageId ?? null;
       if (matchedTempId) {
         useAppStore.getState().removePendingMessage(message.conversationId, matchedTempId);
@@ -255,8 +264,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       userId: string;
       displayName: string;
       isTyping: boolean;
+      at?: number;
     }) => {
-      setTyping(payload.conversationId, payload.userId, payload.displayName, payload.isTyping);
+      setTyping(payload.conversationId, payload.userId, payload.displayName, payload.isTyping, payload.at);
+    };
+
+    const onSocketDisconnect = () => {
+      useAppStore.getState().clearAllTyping();
     };
 
     const onReceipt = (payload: {
@@ -400,6 +414,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
 
     socket.on('connect', onConnect);
+    socket.on('disconnect', onSocketDisconnect);
     socket.on('message:new', onMessageNew);
     socket.on('message:updated', onMessageUpdated);
     socket.on('message:deleted', onMessageDeleted);
@@ -420,8 +435,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     socket.on('announcement:read', onAnnouncementSync);
     socket.on('profile:updated', onProfileUpdated);
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        useAppStore.getState().clearAllTyping();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
       socket.off('connect', onConnect);
+      socket.off('disconnect', onSocketDisconnect);
       socket.off('message:new', onMessageNew);
       socket.off('message:updated', onMessageUpdated);
       socket.off('message:deleted', onMessageDeleted);

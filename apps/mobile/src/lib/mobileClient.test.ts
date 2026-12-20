@@ -320,4 +320,29 @@ describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
     fileExistsMap.delete(cached!.localUri);
     expect(await getVerifiedOfflineResource('att-v10-doc')).toBeNull();
   });
+
+  it('V11 mobile regression: expires stale typing after TTL, ignores out-of-order typing events, and clears on background/logout', async () => {
+    vi.useFakeTimers();
+    const store = useMobileStore.getState();
+    store.clearAllTyping();
+
+    // Out-of-order delayed typing:start must be ignored once a newer stop/message event ran
+    store.setTyping('c1', 'u-peer', 'Priya', true, 2000);
+    expect(useMobileStore.getState().typingByConv.c1).toHaveLength(1);
+
+    store.setTyping('c1', 'u-peer', 'Priya', false, 2500);
+    expect(useMobileStore.getState().typingByConv.c1).toHaveLength(0);
+
+    // Delayed older typing:start packet arrives late (at=2200 < 2500) -> must stay cleared!
+    store.setTyping('c1', 'u-peer', 'Priya', true, 2200);
+    expect(useMobileStore.getState().typingByConv.c1).toHaveLength(0);
+
+    // Active typing expires automatically after 3.2s TTL if stop packet drops
+    store.setTyping('c1', 'u-peer', 'Priya', true, 3000);
+    expect(useMobileStore.getState().typingByConv.c1).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3300);
+    expect(useMobileStore.getState().typingByConv.c1).toHaveLength(0);
+
+    vi.useRealTimers();
+  });
 });

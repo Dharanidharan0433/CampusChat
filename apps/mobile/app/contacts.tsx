@@ -46,6 +46,10 @@ export default function ContactsScreen() {
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [unmatchedFriends, setUnmatchedFriends] = useState<Array<{ displayName: string; phoneNumber: string }>>([]);
   const [syncing, setSyncing] = useState(false);
+  const [editingContact, setEditingContact] = useState<ContactDTO | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -161,6 +165,28 @@ export default function ContactsScreen() {
       await refreshAll();
     } catch (err) {
       setErrorMsg(err instanceof MobileApiError ? err.message : 'Could not add contact');
+    }
+  }
+
+  async function handleSaveEdit() {
+    if (!editingContact || !editName.trim() || savingEdit) return;
+    setErrorMsg(null);
+    setSavingEdit(true);
+    try {
+      await mobileFetch(`/api/v1/contacts/${editingContact.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: editName.trim(),
+          ...(editPhone.trim() ? { phoneNumber: editPhone.trim() } : { phoneNumber: null }),
+        }),
+      });
+      setEditingContact(null);
+      setStatusMsg('Contact updated.');
+      await refreshAll();
+    } catch (err) {
+      setErrorMsg(err instanceof MobileApiError ? err.message : 'Could not update contact');
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -324,6 +350,17 @@ export default function ContactsScreen() {
                   )}
                   <Pressable
                     onPress={() => {
+                      setEditingContact(c);
+                      setEditName(c.displayName);
+                      setEditPhone(c.phoneNumber ?? '');
+                    }}
+                    accessibilityLabel={`Edit ${c.displayName}`}
+                    style={{ padding: 6 }}
+                  >
+                    <Ionicons name="create-outline" size={18} color={colors.muted} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
                       Alert.alert('Remove Contact', `Delete ${c.displayName} from your contacts?`, [
                         { text: 'Cancel', style: 'cancel' },
                         {
@@ -475,6 +512,49 @@ export default function ContactsScreen() {
           </View>
         </View>
       </ScrollView>
+
+      {/* Edit Contact Modal */}
+      <Modal
+        visible={Boolean(editingContact)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingContact(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18 }}>Edit Contact</Text>
+            <TextInput
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Contact Name"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, borderColor: colors.border }]}
+            />
+            <TextInput
+              value={editPhone}
+              onChangeText={setEditPhone}
+              keyboardType="phone-pad"
+              placeholder="Phone (+91 98765 43210)"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, borderColor: colors.border }]}
+            />
+            <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }}>
+              <Pressable onPress={() => setEditingContact(null)} style={[styles.smallBtn, { borderColor: colors.border, borderWidth: 1 }]}>
+                <Text style={{ color: colors.text, fontWeight: '600', fontSize: 14 }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleSaveEdit()}
+                disabled={savingEdit || !editName.trim()}
+                style={[styles.smallBtn, { backgroundColor: colors.primary, opacity: savingEdit ? 0.6 : 1 }]}
+              >
+                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 14 }}>
+                  {savingEdit ? 'Saving...' : 'Save'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Permission Explanation Modal */}
       <Modal

@@ -108,10 +108,12 @@ export function MobileChatConversation({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { user, colors } = useMobileStore();
+  const { user, colors, darkMode, typingByConv } = useMobileStore();
   const flatListRef = useRef<FlatList<LocalMessageItem>>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingSentAtRef = useRef<number>(0);
 
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<MessageDTO | null>(null);
@@ -144,7 +146,10 @@ export function MobileChatConversation({
   const [pinnedIdx, setPinnedIdx] = useState(0);
   const [isScrolledUp, setIsScrolledUp] = useState(false);
 
-  const [typingUsers, setTypingUsers] = useState<Array<{ userId: string; displayName: string }>>([]);
+  const typingUsers = useMemo(
+    () => (typingByConv[id] ?? []).filter((t) => t.userId !== user?.id),
+    [id, typingByConv, user?.id],
+  );
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
   const flushingOutboxRef = useRef(false);
@@ -238,7 +243,9 @@ export function MobileChatConversation({
 
   const headerSubtitleText = useMemo(() => {
     if (typingUsers.length > 0) {
-      return `${typingUsers.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...`;
+      return typingUsers.length === 1
+        ? `${typingUsers[0]!.displayName.split(' ')[0]} is typing...`
+        : `${typingUsers.map((t) => t.displayName.split(' ')[0]).join(', ')} typing...`;
     }
     if (!conversation) return '';
     if (conversation.type === 'SELF') return 'Private notes & files';
@@ -328,9 +335,6 @@ export function MobileChatConversation({
     if (!id) return;
     let mounted = true;
     let activeSocket: Awaited<ReturnType<typeof connectMobileSocket>> = null;
-    let onTypingRef:
-      | ((evt: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => void)
-      | null = null;
     let onReconnectRef: (() => void) | null = null;
 
     const flushQueuedOutbound = async () => {
@@ -381,30 +385,25 @@ export function MobileChatConversation({
       activeSocket = socket;
       socket.emit('conversation:join', { conversationId: id });
 
-      const onTyping = (evt: { conversationId: string; userId: string; displayName: string; isTyping: boolean }) => {
-        if (evt.conversationId !== id || evt.userId === user?.id) return;
-        setTypingUsers((prev) => {
-          const without = prev.filter((u) => u.userId !== evt.userId);
-          return evt.isTyping ? [...without, { userId: evt.userId, displayName: evt.displayName }] : without;
-        });
-      };
-
       const onReconnect = () => {
         socket.emit('conversation:join', { conversationId: id });
         void flushQueuedOutbound();
         void queryClient.invalidateQueries({ queryKey: ['mobile-messages', id] });
       };
 
-      onTypingRef = onTyping;
       onReconnectRef = onReconnect;
-      socket.on('typing:update', onTyping);
       socket.on('connect', onReconnect);
     });
 
     return () => {
       mounted = false;
+      if (typingStopTimerRef.current) {
+        clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      lastTypingSentAtRef.current = 0;
+      activeSocket?.emit('typing:stop', { conversationId: id });
       activeSocket?.emit('conversation:leave', { conversationId: id });
-      if (onTypingRef) activeSocket?.off('typing:update', onTypingRef);
       if (onReconnectRef) activeSocket?.off('connect', onReconnectRef);
     };
   }, [id, queryClient, user?.id]);
@@ -569,6 +568,12 @@ export function MobileChatConversation({
       syncDraft('');
       setReplyTo(null);
     }
+    if (typingStopTimerRef.current) {
+      clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    lastTypingSentAtRef.current = 0;
+    getMobileSocket()?.emit('typing:stop', { conversationId: id });
 
     try {
       await enqueueOutboundMessage({
@@ -1228,7 +1233,7 @@ export function MobileChatConversation({
                           setActionTarget(item);
                         }
                       }}
-                      style={[
+                        style={[
                         styles.bubble,
                         {
                           alignSelf: isMine ? 'flex-end' : 'flex-start',
@@ -1238,9 +1243,15 @@ export function MobileChatConversation({
                             : isMine
                               ? colors.bubbleMine
                               : colors.bubbleOther,
-                          borderColor: isSelected ? colors.primary : colors.border,
-                          borderWidth: isSelected || !isMine ? 1 : 0,
-                          opacity: item.localStatus === 'pending' ? 0.8 : 1,
+                          borderColor: isSelected
+                            ? colors.primary
+                            : isMine
+                              ? darkMode
+                                ? '#2C4E7E'
+                                : '#CBD9F0'
+                              : colors.border,
+                          borderWidth: 1,
+                          opacity: item.localStatus === 'pending' ? 0.85 : 1,
                         },
                       ]}
                     >
@@ -1254,7 +1265,7 @@ export function MobileChatConversation({
                         )}
 
                       {item.forwardedFrom && (
-                        <Text style={{ fontSize: 11, fontStyle: 'italic', color: isMine ? '#DBEAFE' : colors.muted, marginBottom: 4 }}>
+                        <Text style={{ fontSize: 11, fontStyle: 'italic', color: colors.muted, marginBottom: 4 }}>
                           Forwarded from {item.forwardedFrom.senderDisplayName}
                         </Text>
                       )}
@@ -1263,35 +1274,35 @@ export function MobileChatConversation({
                         <View
                           style={{
                             borderLeftWidth: 2,
-                            borderLeftColor: isMine ? '#93C5FD' : colors.primary,
+                            borderLeftColor: colors.primary,
                             paddingLeft: 8,
                             marginBottom: 4,
                           }}
                         >
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: isMine ? '#DBEAFE' : colors.primary }}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
                             {item.replyTo.senderDisplayName}
                           </Text>
-                          <Text numberOfLines={1} style={{ fontSize: 12, color: isMine ? '#E0E7FF' : colors.muted }}>
+                          <Text numberOfLines={1} style={{ fontSize: 12, color: colors.muted }}>
                             {item.replyTo.body}
                           </Text>
                         </View>
                       )}
 
                       {item.deletedAt ? (
-                        <Text style={{ color: isMine ? '#E0E7FF' : colors.muted, fontSize: 14, fontStyle: 'italic' }}>
+                        <Text style={{ color: colors.muted, fontSize: 14, fontStyle: 'italic' }}>
                           Message deleted
                         </Text>
                       ) : (
                         <>
                           {Boolean(item.body) && (
-                            <Text selectable style={{ color: isSelected ? colors.text : isMine ? '#FFFFFF' : colors.text, fontSize: 15, lineHeight: 21 }}>
+                            <Text selectable style={{ color: isSelected ? colors.text : isMine ? colors.bubbleMineText : colors.bubbleOtherText, fontSize: 15, lineHeight: 21 }}>
                               {item.body}
                             </Text>
                           )}
 
                           {item.poll && (
                             <View style={{ marginTop: 8, gap: 6, minWidth: 220 }}>
-                              <Text style={{ fontWeight: '700', fontSize: 14, color: isMine ? '#FFF' : colors.text }}>
+                              <Text style={{ fontWeight: '700', fontSize: 14, color: isMine ? colors.bubbleMineText : colors.text }}>
                                 {item.poll.question}
                               </Text>
                               {item.poll.options.map((opt) => {
@@ -1310,22 +1321,17 @@ export function MobileChatConversation({
                                     style={{
                                       borderRadius: 10,
                                       borderWidth: 1,
-                                      borderColor: opt.hasVoted
-                                        ? isMine
-                                          ? '#FFF'
-                                          : colors.primary
-                                        : isMine
-                                          ? 'rgba(255,255,255,0.3)'
-                                          : colors.border,
+                                      borderColor: opt.hasVoted ? colors.primary : colors.border,
+                                      backgroundColor: opt.hasVoted ? colors.primarySoft : colors.surface,
                                       paddingHorizontal: 10,
                                       paddingVertical: 8,
                                     }}
                                   >
                                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                                      <Text style={{ color: isMine ? '#FFF' : colors.text, fontSize: 13, fontWeight: opt.hasVoted ? '700' : '500' }}>
+                                      <Text style={{ color: colors.text, fontSize: 13, fontWeight: opt.hasVoted ? '700' : '500' }}>
                                         {opt.hasVoted ? '✓ ' : ''}{opt.text}
                                       </Text>
-                                      <Text style={{ color: isMine ? '#DBEAFE' : colors.muted, fontSize: 11 }}>
+                                      <Text style={{ color: colors.muted, fontSize: 11 }}>
                                         {opt.voteCount} ({pct}%)
                                       </Text>
                                     </View>
@@ -1341,6 +1347,7 @@ export function MobileChatConversation({
                               attachment={att}
                               communityId={conversation?.communityId ?? communityId}
                               invertedBubble={isMine}
+                              isSender={isMine}
                             />
                           ))}
                         </>
@@ -1362,10 +1369,12 @@ export function MobileChatConversation({
                                 borderRadius: 999,
                                 paddingHorizontal: 8,
                                 paddingVertical: 2,
-                                backgroundColor: isMine ? 'rgba(255,255,255,0.2)' : colors.subtle,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                backgroundColor: colors.surface,
                               }}
                             >
-                              <Text style={{ fontSize: 12, color: isMine ? '#FFF' : colors.text }}>
+                              <Text style={{ fontSize: 12, color: colors.text }}>
                                 {r.emoji} {r.count}
                               </Text>
                             </Pressable>
@@ -1375,23 +1384,23 @@ export function MobileChatConversation({
 
                       <View style={styles.metaRow}>
                         {item.pinnedAt && (
-                          <Ionicons name="pin" size={11} color={isMine ? '#DBEAFE' : colors.primary} style={{ marginRight: 4 }} />
+                          <Ionicons name="pin" size={11} color={colors.primary} style={{ marginRight: 4 }} />
                         )}
                         {item.editedAt && !item.deletedAt && (
-                          <Text style={{ fontSize: 11, color: isMine ? '#DBEAFE' : colors.muted, marginRight: 4 }}>
+                          <Text style={{ fontSize: 11, color: colors.muted, marginRight: 4 }}>
                             edited
                           </Text>
                         )}
-                        <Text style={{ fontSize: 11, color: isSelected ? colors.muted : isMine ? '#E0E7FF' : colors.muted }}>
+                        <Text style={{ fontSize: 11, color: colors.muted }}>
                           {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </Text>
                         {isMine && (
                           item.localStatus === 'failed' ? (
-                            <Text style={{ fontSize: 11, color: '#FECACA', fontWeight: '700' }}> · Failed (Tap to retry)</Text>
+                            <Text style={{ fontSize: 11, color: colors.danger, fontWeight: '700' }}> · Failed (Tap to retry)</Text>
                           ) : item.localStatus === 'pending' ? (
-                            <Ionicons name="time-outline" size={12} color="#E0E7FF" style={{ marginLeft: 3 }} />
+                            <Ionicons name="time-outline" size={12} color={colors.muted} style={{ marginLeft: 3 }} />
                           ) : (
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: item.receipts.readCount > 0 ? '#93C5FD' : '#E4E4E7' }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: item.receipts.readCount > 0 ? colors.primary : colors.muted }}>
                               {item.receipts.readCount > 0 || item.receipts.deliveredCount > 0 ? ' ✓✓' : ' ✓'}
                             </Text>
                           )
@@ -1611,9 +1620,24 @@ export function MobileChatConversation({
               onChangeText={(txt) => {
                 setDraft(txt);
                 syncDraft(txt);
-                getMobileSocket()?.emit(txt.length > 0 ? 'typing:start' : 'typing:stop', {
-                  conversationId: id,
-                });
+                if (typingStopTimerRef.current) {
+                  clearTimeout(typingStopTimerRef.current);
+                  typingStopTimerRef.current = null;
+                }
+                if (!txt.trim()) {
+                  lastTypingSentAtRef.current = 0;
+                  getMobileSocket()?.emit('typing:stop', { conversationId: id });
+                  return;
+                }
+                const now = Date.now();
+                if (now - lastTypingSentAtRef.current > 1400) {
+                  lastTypingSentAtRef.current = now;
+                  getMobileSocket()?.emit('typing:start', { conversationId: id });
+                }
+                typingStopTimerRef.current = setTimeout(() => {
+                  lastTypingSentAtRef.current = 0;
+                  getMobileSocket()?.emit('typing:stop', { conversationId: id });
+                }, 2400);
               }}
               multiline
               placeholder={

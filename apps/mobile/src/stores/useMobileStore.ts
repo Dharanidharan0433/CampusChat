@@ -19,6 +19,22 @@ function resolveDark(mode: ThemeMode): boolean {
   return Appearance.getColorScheme() === 'dark';
 }
 
+interface MobileTypingEntry {
+  userId: string;
+  displayName: string;
+  at: number;
+}
+
+const TYPING_TTL_MS = 3200;
+const mobileTypingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const mobileLastTypingAt = new Map<string, number>();
+
+function clearAllMobileTypingTimers() {
+  for (const t of mobileTypingTimers.values()) clearTimeout(t);
+  mobileTypingTimers.clear();
+  mobileLastTypingAt.clear();
+}
+
 interface MobileState {
   user: PublicUserDTO | null;
   hydrated: boolean;
@@ -28,14 +44,15 @@ interface MobileState {
   colors: ThemeColors;
   unreadNotifications: number;
   onlineUsers: Record<string, boolean>;
-  typingByConv: Record<string, Array<{ userId: string; displayName: string }>>;
+  typingByConv: Record<string, MobileTypingEntry[]>;
   setUser: (user: PublicUserDTO | null) => void;
   setUnreadNotifications: (count: number) => void;
   setThemeMode: (mode: ThemeMode) => void;
   toggleDarkMode: () => void;
   toggleTheme: () => void;
   setUserPresence: (userId: string, online: boolean) => void;
-  setTyping: (conversationId: string, userId: string, displayName: string, isTyping: boolean) => void;
+  setTyping: (conversationId: string, userId: string, displayName: string, isTyping: boolean, at?: number) => void;
+  clearAllTyping: () => void;
   syncSystemColorScheme: () => void;
   hydrate: () => Promise<void>;
   logout: () => Promise<void>;
@@ -92,17 +109,47 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   setUserPresence: (userId, online) =>
     set((s) => ({ onlineUsers: { ...s.onlineUsers, [userId]: online } })),
 
-  setTyping: (conversationId, userId, displayName, isTyping) =>
+  setTyping: (conversationId, userId, displayName, isTyping, at = Date.now()) => {
+    const key = `${conversationId}:${userId}`;
+    const prevAt = mobileLastTypingAt.get(key) ?? 0;
+    if (at < prevAt) return;
+    mobileLastTypingAt.set(key, at);
+
+    const existingTimer = mobileTypingTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      mobileTypingTimers.delete(key);
+    }
+
+    if (isTyping) {
+      const timer = setTimeout(() => {
+        mobileTypingTimers.delete(key);
+        set((s) => ({
+          typingByConv: {
+            ...s.typingByConv,
+            [conversationId]: (s.typingByConv[conversationId] ?? []).filter((t) => t.userId !== userId),
+          },
+        }));
+      }, TYPING_TTL_MS);
+      mobileTypingTimers.set(key, timer);
+    }
+
     set((s) => {
       const existing = s.typingByConv[conversationId] ?? [];
       const filtered = existing.filter((t) => t.userId !== userId);
       return {
         typingByConv: {
           ...s.typingByConv,
-          [conversationId]: isTyping ? [...filtered, { userId, displayName }] : filtered,
+          [conversationId]: isTyping ? [...filtered, { userId, displayName, at }] : filtered,
         },
       };
-    }),
+    });
+  },
+
+  clearAllTyping: () => {
+    clearAllMobileTypingTimers();
+    set({ typingByConv: {} });
+  },
 
   syncSystemColorScheme: () => {
     if (get().themeMode !== 'system') return;
@@ -155,9 +202,10 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     } catch {
       // Non-fatal if network unavailable during sign out
     }
+    clearAllMobileTypingTimers();
     disconnectMobileSocket();
     await clearAuthTokens();
     await clearAllOfflineUserData().catch(() => undefined);
-    set({ user: null, unreadNotifications: 0 });
+    set({ user: null, unreadNotifications: 0, typingByConv: {}, onlineUsers: {} });
   },
 }));

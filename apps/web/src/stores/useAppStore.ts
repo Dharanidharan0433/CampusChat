@@ -7,6 +7,17 @@ export type ThemeMode = 'dark' | 'light';
 interface TypingEntry {
   userId: string;
   displayName: string;
+  at: number;
+}
+
+const TYPING_TTL_MS = 3200;
+const typingExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const lastTypingEventAt = new Map<string, number>();
+
+function clearAllTypingTimers() {
+  for (const t of typingExpiryTimers.values()) clearTimeout(t);
+  typingExpiryTimers.clear();
+  lastTypingEventAt.clear();
 }
 
 export interface LocalPendingMessage {
@@ -74,7 +85,9 @@ interface AppState {
   setMobileNavOpen: (open: boolean) => void;
   setDetailsOpen: (open: boolean) => void;
   setUserPresence: (userId: string, isOnline: boolean) => void;
-  setTyping: (conversationId: string, userId: string, displayName: string, isTyping: boolean) => void;
+  setTyping: (conversationId: string, userId: string, displayName: string, isTyping: boolean, at?: number) => void;
+  clearConversationTyping: (conversationId: string) => void;
+  clearAllTyping: () => void;
   setDraft: (conversationId: string, text: string) => void;
   addPendingMessage: (msg: LocalPendingMessage) => void;
   markPendingFailed: (conversationId: string, clientTempId: string, error: string) => void;
@@ -129,18 +142,61 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => ({
       onlineUsers: { ...state.onlineUsers, [userId]: isOnline },
     })),
-  setTyping: (conversationId, userId, displayName, isTyping) =>
+  setTyping: (conversationId, userId, displayName, isTyping, at = Date.now()) => {
+    const key = `${conversationId}:${userId}`;
+    const prevAt = lastTypingEventAt.get(key) ?? 0;
+    if (at < prevAt) return;
+    lastTypingEventAt.set(key, at);
+
+    const existingTimer = typingExpiryTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      typingExpiryTimers.delete(key);
+    }
+
+    if (isTyping) {
+      const timer = setTimeout(() => {
+        typingExpiryTimers.delete(key);
+        set((state) => ({
+          typingByConv: {
+            ...state.typingByConv,
+            [conversationId]: (state.typingByConv[conversationId] ?? []).filter((t) => t.userId !== userId),
+          },
+        }));
+      }, TYPING_TTL_MS);
+      typingExpiryTimers.set(key, timer);
+    }
+
     set((state) => {
       const current = state.typingByConv[conversationId] ?? [];
       const filtered = current.filter((t) => t.userId !== userId);
-      const next = isTyping ? [...filtered, { userId, displayName }] : filtered;
+      const next = isTyping ? [...filtered, { userId, displayName, at }] : filtered;
       return {
         typingByConv: {
           ...state.typingByConv,
           [conversationId]: next,
         },
       };
-    }),
+    });
+  },
+  clearConversationTyping: (conversationId) => {
+    for (const [key, timer] of typingExpiryTimers.entries()) {
+      if (key.startsWith(`${conversationId}:`)) {
+        clearTimeout(timer);
+        typingExpiryTimers.delete(key);
+      }
+    }
+    set((state) => {
+      if (!state.typingByConv[conversationId]?.length) return state;
+      const next = { ...state.typingByConv };
+      delete next[conversationId];
+      return { typingByConv: next };
+    });
+  },
+  clearAllTyping: () => {
+    clearAllTypingTimers();
+    set({ typingByConv: {} });
+  },
   setDraft: (conversationId, text) =>
     set((state) => {
       const next = { ...state.draftsByConv };
@@ -189,6 +245,7 @@ export const useAppStore = create<AppState>((set) => ({
       return { pendingByConv: next };
     }),
   resetSessionState: () => {
+    clearAllTypingTimers();
     setOfflineFilesOwner(null);
     set({
       user: null,

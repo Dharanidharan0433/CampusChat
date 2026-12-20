@@ -4,7 +4,9 @@ import rateLimit from 'express-rate-limit';
 import {
   AddContactSchema,
   CreateContactInviteSchema,
+  LookupContactSchema,
   SyncContactsSchema,
+  UpdateContactSchema,
 } from '@mca/shared';
 import { z } from 'zod';
 import { env } from '../config/env.js';
@@ -68,16 +70,86 @@ contactsRouter.get('/', async (req, res) => {
   res.json({ contacts });
 });
 
+contactsRouter.post('/lookup', contactDiscoveryLimiter, async (req, res) => {
+  const userId = req.user!.id;
+  const { identifier } = LookupContactSchema.parse(req.body);
+  const raw = identifier.trim();
+
+  const isEmailQuery = raw.includes('@');
+  const email = isEmailQuery ? normalizeEmailLower(raw) : null;
+  const phoneNumber = !isEmailQuery ? normalizePhoneE164(raw) : null;
+
+  if (!email && !phoneNumber) {
+    throw new BadRequestError(
+      'Enter a complete phone number with country code (e.g. +91 98765 43210) or a full email address.',
+      'INVALID_LOOKUP_IDENTIFIER',
+    );
+  }
+
+  const matchedUser = await findEligibleMatchedUser(userId, { phoneNumber, email });
+  if (!matchedUser) {
+    res.json({
+      status: 'UNAVAILABLE',
+      matchedBy: null,
+      user: null,
+      canDirectMessage: false,
+      savedContactId: null,
+      reason: phoneNumber
+        ? 'No discoverable verified phone account matched this number. Try their verified email address or share an invite link.'
+        : 'No verified CampusChat account matched this identifier.',
+    });
+    return;
+  }
+
+  const [targetPrivacy, existingContact] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: matchedUser.id },
+      select: { allowDirectMessages: true },
+    }),
+    prisma.contact.findUnique({
+      where: { ownerId_contactUserId: { ownerId: userId, contactUserId: matchedUser.id } },
+      select: { id: true },
+    }),
+  ]);
+
+  res.json({
+    status: 'FOUND',
+    matchedBy: phoneNumber ? 'PHONE' : 'EMAIL',
+    user: matchedUser,
+    canDirectMessage: targetPrivacy?.allowDirectMessages ?? true,
+    savedContactId: existingContact?.id ?? null,
+    reason:
+      targetPrivacy && !targetPrivacy.allowDirectMessages
+        ? 'This user restricts direct messages in privacy settings.'
+        : null,
+  });
+});
+
 contactsRouter.post('/', contactDiscoveryLimiter, async (req, res) => {
   const userId = req.user!.id;
   const input = AddContactSchema.parse(req.body);
   const phoneNumber = normalizePhoneE164(input.phoneNumber);
   const email = normalizeEmailLower(input.email);
-  if (!phoneNumber && !email) {
+  let matchedUser = null;
+
+  if (input.contactUserId && input.contactUserId !== userId) {
+    if (await isBlockedBetween(userId, input.contactUserId)) {
+      throw new ForbiddenError('Cannot add a blocked user as contact');
+    }
+    const directCandidate = await prisma.user.findFirst({
+      where: { id: input.contactUserId, isSuspended: false },
+      select: publicUserSelect,
+    });
+    if (directCandidate) matchedUser = directCandidate;
+  }
+
+  if (!phoneNumber && !email && !matchedUser) {
     throw new BadRequestError('Enter a phone number with country code or an email address');
   }
 
-  const matchedUser = await findEligibleMatchedUser(userId, { phoneNumber, email });
+  if (!matchedUser) {
+    matchedUser = await findEligibleMatchedUser(userId, { phoneNumber, email });
+  }
 
   const duplicateOrClauses = [
     ...(matchedUser ? [{ contactUserId: matchedUser.id }] : []),
@@ -165,6 +237,65 @@ contactsRouter.post('/sync', contactDiscoveryLimiter, async (req, res) => {
 
   const unmatchedPhones = phones.filter((p) => !matchedPhones.has(p));
   res.json({ matched: saved, unmatchedPhones });
+});
+
+contactsRouter.patch('/:id', async (req, res) => {
+  const userId = req.user!.id;
+  const input = UpdateContactSchema.parse(req.body);
+
+  const existing = await prisma.contact.findFirst({
+    where: { id: req.params.id, ownerId: userId },
+  });
+  if (!existing) {
+    throw new NotFoundError('Contact not found');
+  }
+
+  const nextPhone =
+    input.phoneNumber === undefined ? existing.phoneNumber : normalizePhoneE164(input.phoneNumber);
+  const nextEmail =
+    input.email === undefined ? existing.email : normalizeEmailLower(input.email);
+
+  if (!nextPhone && !nextEmail && !existing.contactUserId) {
+    throw new BadRequestError('Contact must keep a valid phone number or email address');
+  }
+
+  const conflictClauses = [
+    ...(nextPhone ? [{ phoneNumber: nextPhone }] : []),
+    ...(nextEmail ? [{ email: nextEmail }] : []),
+  ];
+  if (conflictClauses.length > 0) {
+    const conflict = await prisma.contact.findFirst({
+      where: {
+        ownerId: userId,
+        id: { not: existing.id },
+        OR: conflictClauses,
+      },
+      select: { id: true },
+    });
+    if (conflict) {
+      throw new ConflictError('Another contact already uses this phone number or email.', 'CONTACT_DUPLICATE');
+    }
+  }
+
+  const matchedUser =
+    nextPhone !== existing.phoneNumber || nextEmail !== existing.email
+      ? await findEligibleMatchedUser(userId, { phoneNumber: nextPhone, email: nextEmail })
+      : null;
+
+  const updated = await prisma.contact.update({
+    where: { id: existing.id },
+    data: {
+      displayName: input.displayName,
+      phoneNumber: nextPhone,
+      email: nextEmail,
+      ...(nextPhone !== existing.phoneNumber || nextEmail !== existing.email
+        ? { contactUserId: matchedUser?.id ?? existing.contactUserId }
+        : {}),
+    },
+    include: { contactUser: { select: publicUserSelect } },
+  });
+
+  res.json({ contact: serializeContact(updated) });
 });
 
 contactsRouter.delete('/:id', async (req, res) => {

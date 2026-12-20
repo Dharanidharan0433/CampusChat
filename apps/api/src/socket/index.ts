@@ -162,6 +162,42 @@ export function attachSocketServer(httpServer: HttpServer) {
       return true;
     };
 
+    const activeTypingConvs = new Set<string>();
+    const convPeerIdsCache = new Map<string, { peerIds: string[]; fetchedAt: number }>();
+
+    const getConversationPeerIds = async (conversationId: string): Promise<string[]> => {
+      const cached = convPeerIdsCache.get(conversationId);
+      if (cached && Date.now() - cached.fetchedAt < 30_000) {
+        return cached.peerIds;
+      }
+      const rows = await prisma.conversationParticipant.findMany({
+        where: { conversationId, userId: { not: userId } },
+        select: { userId: true },
+      });
+      const peerIds = rows.map((r) => r.userId);
+      convPeerIdsCache.set(conversationId, { peerIds, fetchedAt: Date.now() });
+      return peerIds;
+    };
+
+    const emitTypingUpdate = async (conversationId: string, isTyping: boolean) => {
+      const payload = {
+        conversationId,
+        userId,
+        displayName,
+        isTyping,
+        at: Date.now(),
+      };
+      socket.to(`conv:${conversationId}`).emit('typing:update', payload);
+      const cached = convPeerIdsCache.get(conversationId);
+      const peerIds =
+        cached && Date.now() - cached.fetchedAt < 30_000
+          ? cached.peerIds
+          : await getConversationPeerIds(conversationId).catch(() => [] as string[]);
+      for (const peerId of peerIds) {
+        io.to(`user:${peerId}`).emit('typing:update', payload);
+      }
+    };
+
     // Register all event handlers synchronously before any async I/O so early client emits are never dropped
     socket.on('conversation:join', async ({ conversationId }, cb) => {
       try {
@@ -175,6 +211,8 @@ export function attachSocketServer(httpServer: HttpServer) {
 
     socket.on('conversation:leave', ({ conversationId }) => {
       socket.leave(`conv:${conversationId}`);
+      activeTypingConvs.delete(conversationId);
+      void emitTypingUpdate(conversationId, false);
     });
 
     socket.on('message:send', async (payload, cb) => {
@@ -209,12 +247,8 @@ export function attachSocketServer(httpServer: HttpServer) {
       try {
         if (!allowSocketEvent('typing', 120)) return;
         await assertConversationAccess(userId, conversationId, { requireWrite: true });
-        socket.to(`conv:${conversationId}`).emit('typing:update', {
-          conversationId,
-          userId,
-          displayName,
-          isTyping: true,
-        });
+        activeTypingConvs.add(conversationId);
+        await emitTypingUpdate(conversationId, true);
       } catch {
         // Ignore unauthorized typing events
       }
@@ -224,12 +258,8 @@ export function attachSocketServer(httpServer: HttpServer) {
       try {
         if (!allowSocketEvent('typing', 120)) return;
         await assertConversationAccess(userId, conversationId);
-        socket.to(`conv:${conversationId}`).emit('typing:update', {
-          conversationId,
-          userId,
-          displayName,
-          isTyping: false,
-        });
+        activeTypingConvs.delete(conversationId);
+        await emitTypingUpdate(conversationId, false);
       } catch {
         // Ignore unauthorized typing events
       }
@@ -325,6 +355,19 @@ export function attachSocketServer(httpServer: HttpServer) {
         }
       } catch {
         // Ignore invalid read receipts
+      }
+    });
+
+    socket.on('disconnecting', () => {
+      const typingTargets = new Set<string>(activeTypingConvs);
+      for (const room of socket.rooms) {
+        if (room.startsWith('conv:')) {
+          typingTargets.add(room.slice(5));
+        }
+      }
+      activeTypingConvs.clear();
+      for (const conversationId of typingTargets) {
+        void emitTypingUpdate(conversationId, false);
       }
     });
 

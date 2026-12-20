@@ -842,6 +842,7 @@ export function ConversationInfoSheet({
                       method: 'POST',
                       body: JSON.stringify({
                         displayName: effectiveTarget.displayName,
+                        contactUserId: effectiveTarget.id,
                         email: effectiveTarget.email ?? undefined,
                         phoneNumber: effectiveTarget.phoneNumber ?? undefined,
                       }),

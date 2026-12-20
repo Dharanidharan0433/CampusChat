@@ -104,9 +104,11 @@ export async function apiFetch<T>(
   init: RequestInit = {},
   retryOnAuth = true,
   retryOnCsrf = true,
+  transientAttempt = 0,
 ): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const isIdempotent = !isMutation;
 
   const headers = new Headers(init.headers);
   if (!(init.body instanceof FormData) && !(init.body instanceof File) && init.body && !headers.has('Content-Type')) {
@@ -118,17 +120,31 @@ export async function apiFetch<T>(
     if (csrf) headers.set('X-CSRF-Token', csrf);
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    method,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      method,
+      headers,
+      credentials: 'include',
+    });
+  } catch (networkErr) {
+    if (isIdempotent && transientAttempt < 2 && !init.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 700 * (transientAttempt + 1)));
+      return apiFetch<T>(path, init, retryOnAuth, retryOnCsrf, transientAttempt + 1);
+    }
+    throw networkErr;
+  }
+
+  if ([502, 503, 504].includes(res.status) && isIdempotent && transientAttempt < 2 && !init.signal?.aborted) {
+    await new Promise((r) => setTimeout(r, 800 * (transientAttempt + 1)));
+    return apiFetch<T>(path, init, retryOnAuth, retryOnCsrf, transientAttempt + 1);
+  }
 
   if (res.status === 401 && retryOnAuth && !path.startsWith('/api/v1/auth/login') && !path.startsWith('/api/v1/auth/refresh')) {
     const refreshed = await refreshSession();
     if (refreshed) {
-      return apiFetch<T>(path, init, false, retryOnCsrf);
+      return apiFetch<T>(path, init, false, retryOnCsrf, transientAttempt);
     }
   }
 
