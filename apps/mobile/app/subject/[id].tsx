@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -36,7 +36,11 @@ import { UserAvatar } from '../../src/components/BrandHeader';
 import { MobileAttachmentCard } from '../../src/components/MobileAttachmentCard';
 import { MobileChatConversation } from '../../src/components/MobileChatConversation';
 import { mobileFetch, MobileApiError, resolveMobileFileUrl, uploadMobileFile } from '../../src/lib/api';
-import { getVerifiedOfflineResource, openOfflineFileRecord } from '../../src/lib/offlineDb';
+import {
+  cacheSentAttachmentLocally,
+  getVerifiedOfflineResource,
+  openOfflineFileRecord,
+} from '../../src/lib/offlineDb';
 import { useMobileStore } from '../../src/stores/useMobileStore';
 
 type SubjectTab = 'chat' | 'resources' | 'updates';
@@ -93,6 +97,18 @@ export default function SubjectWorkspaceScreen() {
   const [editingResId, setEditingResId] = useState<string | null>(null);
   const [editResTitle, setEditResTitle] = useState('');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const materialAbortRef = useRef<AbortController | null>(null);
+  const [pendingMaterialUpload, setPendingMaterialUpload] = useState<{
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+    folderId: string | null;
+    status: 'uploading' | 'failed';
+    progress: number;
+    error?: string | null;
+    errorCode?: string | null;
+  } | null>(null);
   const [viewerResource, setViewerResource] = useState<StudyResourceDTO | null>(null);
   const [viewerSignedUrl, setViewerSignedUrl] = useState<string | null>(null);
 
@@ -233,37 +249,93 @@ export default function SubjectWorkspaceScreen() {
     }
   }
 
-  async function handleUploadResource() {
+  async function startSubjectMaterialUpload(target: {
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+    folderId: string | null;
+  }) {
     setErrorBanner(null);
+    const controller = new AbortController();
+    materialAbortRef.current = controller;
+    setUploadProgress(5);
+    setPendingMaterialUpload({
+      ...target,
+      status: 'uploading',
+      progress: 5,
+      error: null,
+      errorCode: null,
+    });
     try {
-      const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-      if (pick.canceled || !pick.assets?.[0]) return;
-      const asset = pick.assets[0];
-      setUploadProgress(5);
       const uploaded = await uploadMobileFile({
-        uri: asset.uri,
-        fileName: asset.name,
-        mimeType: asset.mimeType ?? 'application/pdf',
-        ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
-        onProgress: setUploadProgress,
+        uri: target.uri,
+        fileName: target.fileName,
+        mimeType: target.mimeType,
+        sizeBytes: target.sizeBytes,
+        onProgress: (pct) => {
+          setUploadProgress(pct);
+          setPendingMaterialUpload((prev) => (prev ? { ...prev, progress: pct } : prev));
+        },
+        signal: controller.signal,
+      });
+      await cacheSentAttachmentLocally({
+        id: uploaded.id,
+        title: target.fileName.replace(/\.[^.]+$/, '') || uploaded.originalName,
+        sourceUri: target.uri,
+        originalName: uploaded.originalName,
+        mimeType: uploaded.mimeType,
+        sizeBytes: uploaded.sizeBytes,
+        communityId: id,
+        category: 'NOTES',
       });
       await mobileFetch('/api/v1/resources', {
         method: 'POST',
         body: JSON.stringify({
-          title: asset.name.replace(/\.[^.]+$/, ''),
+          title: target.fileName.replace(/\.[^.]+$/, '') || uploaded.originalName,
           category: 'NOTES',
           communityId: id,
-          folderId: activeFolderId,
+          folderId: target.folderId,
           attachmentId: uploaded.id,
         }),
       });
-      setStatusBanner(`Uploaded "${asset.name}".`);
+      setPendingMaterialUpload(null);
+      setStatusBanner(`Uploaded "${target.fileName}".`);
       await queryClient.invalidateQueries({ queryKey: ['mobile-resources', id] });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Upload failed');
+      if (err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED') {
+        setPendingMaterialUpload(null);
+      } else {
+        const msg = err instanceof MobileApiError ? err.message : 'Upload failed. Tap Retry.';
+        setPendingMaterialUpload((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'failed',
+                error: msg,
+                errorCode: err instanceof MobileApiError ? err.code : 'UPLOAD_FAILED',
+              }
+            : prev,
+        );
+      }
     } finally {
+      materialAbortRef.current = null;
       setUploadProgress(null);
     }
+  }
+
+  async function handleUploadResource() {
+    setErrorBanner(null);
+    const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+    if (pick.canceled || !pick.assets?.[0]) return;
+    const asset = pick.assets[0];
+    await startSubjectMaterialUpload({
+      uri: asset.uri,
+      fileName: asset.name,
+      mimeType: asset.mimeType ?? 'application/octet-stream',
+      ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
+      folderId: activeFolderId,
+    });
   }
 
   async function handleSaveUpdate() {
@@ -501,6 +573,74 @@ export default function SubjectWorkspaceScreen() {
               </Text>
             </Pressable>
 
+            {pendingMaterialUpload && (
+              <View
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: pendingMaterialUpload.status === 'failed' ? colors.danger : colors.primary,
+                    gap: 8,
+                  },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text numberOfLines={2} style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
+                      {pendingMaterialUpload.fileName}
+                    </Text>
+                    <Text
+                      style={{
+                        color: pendingMaterialUpload.status === 'failed' ? colors.danger : colors.muted,
+                        fontSize: 12,
+                        marginTop: 2,
+                      }}
+                    >
+                      {pendingMaterialUpload.status === 'uploading'
+                        ? `Uploading ${pendingMaterialUpload.progress}%...`
+                        : pendingMaterialUpload.error ?? 'Upload failed'}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {pendingMaterialUpload.status === 'uploading' ? (
+                      <Pressable
+                        onPress={() => materialAbortRef.current?.abort()}
+                        style={[styles.smallBtn, { borderColor: colors.border, borderWidth: 1 }]}
+                      >
+                        <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>Cancel</Text>
+                      </Pressable>
+                    ) : (
+                      <>
+                        {pendingMaterialUpload.errorCode !== 'UNSUPPORTED_FILE_TYPE' &&
+                          pendingMaterialUpload.errorCode !== 'FILE_TOO_LARGE' &&
+                          pendingMaterialUpload.errorCode !== 'EMPTY_FILE' && (
+                            <Pressable
+                              onPress={() => void startSubjectMaterialUpload(pendingMaterialUpload)}
+                              style={[styles.smallBtn, { backgroundColor: colors.primary }]}
+                            >
+                              <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>Retry</Text>
+                            </Pressable>
+                          )}
+                        <Pressable
+                          onPress={() => setPendingMaterialUpload(null)}
+                          style={[styles.smallBtn, { borderColor: colors.border, borderWidth: 1 }]}
+                        >
+                          <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>Dismiss</Text>
+                        </Pressable>
+                      </>
+                    )}
+                  </View>
+                </View>
+                {pendingMaterialUpload.status === 'uploading' && (
+                  <View style={{ height: 3, borderRadius: 999, backgroundColor: colors.border, overflow: 'hidden' }}>
+                    <View
+                      style={{ height: 3, width: `${pendingMaterialUpload.progress}%`, backgroundColor: colors.primary }}
+                    />
+                  </View>
+                )}
+              </View>
+            )}
+
             {/* Folders List */}
             {visibleFolders.map((folder) => (
               <View key={folder.id} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -623,6 +763,7 @@ export default function SubjectWorkspaceScreen() {
                     title={res.title}
                     communityId={id}
                     category={res.category}
+                    isSender={res.uploader.id === user?.id}
                     onOpenRecord={() => void openReader(res)}
                   />
 

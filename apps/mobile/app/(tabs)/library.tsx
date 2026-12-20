@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -26,6 +26,7 @@ import type {
 import { MobileAttachmentCard } from '../../src/components/MobileAttachmentCard';
 import { mobileFetch, MobileApiError, uploadMobileFile } from '../../src/lib/api';
 import {
+  cacheSentAttachmentLocally,
   clearAllOfflineUserData,
   listOfflineResources,
   openOfflineFileRecord,
@@ -59,6 +60,18 @@ export default function LibraryScreen() {
   const [folderName, setFolderName] = useState('');
 
   const [uploading, setUploading] = useState(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const [pendingUpload, setPendingUpload] = useState<{
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+    folderId: string | null;
+    status: 'uploading' | 'failed';
+    progress: number;
+    error?: string | null;
+    errorCode?: string | null;
+  } | null>(null);
   const [editingResId, setEditingResId] = useState<string | null>(null);
   const [editResTitle, setEditResTitle] = useState('');
 
@@ -124,34 +137,88 @@ export default function LibraryScreen() {
     await queryClient.invalidateQueries({ queryKey: ['mobile-library'] });
   }
 
-  async function handleUploadPersonalFile() {
+  async function startPersonalUpload(target: {
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+    folderId: string | null;
+  }) {
     setStatusError(null);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    setUploading(true);
+    setPendingUpload({
+      ...target,
+      status: 'uploading',
+      progress: 5,
+      error: null,
+      errorCode: null,
+    });
     try {
-      const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-      if (pick.canceled || !pick.assets?.[0]) return;
-      const asset = pick.assets[0];
-      setUploading(true);
       const uploaded = await uploadMobileFile({
-        uri: asset.uri,
-        fileName: asset.name,
-        mimeType: asset.mimeType ?? 'application/pdf',
-        ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
+        uri: target.uri,
+        fileName: target.fileName,
+        mimeType: target.mimeType,
+        sizeBytes: target.sizeBytes,
+        onProgress: (pct) => {
+          setPendingUpload((prev) => (prev ? { ...prev, progress: pct } : prev));
+        },
+        signal: controller.signal,
+      });
+      await cacheSentAttachmentLocally({
+        id: uploaded.id,
+        title: target.fileName.replace(/\.[^.]+$/, '') || uploaded.originalName,
+        sourceUri: target.uri,
+        originalName: uploaded.originalName,
+        mimeType: uploaded.mimeType,
+        sizeBytes: uploaded.sizeBytes,
+        category: 'NOTES',
       });
       await mobileFetch('/api/v1/resources', {
         method: 'POST',
         body: JSON.stringify({
-          title: asset.name.replace(/\.[^.]+$/, ''),
+          title: target.fileName.replace(/\.[^.]+$/, '') || uploaded.originalName,
           category: 'NOTES',
           attachmentId: uploaded.id,
-          folderId: activeFolderId || null,
+          folderId: target.folderId,
         }),
       });
+      setPendingUpload(null);
       await refreshLibrary();
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Upload failed');
+      if (err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED') {
+        setPendingUpload(null);
+      } else {
+        setPendingUpload((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'failed',
+                error: err instanceof MobileApiError ? err.message : 'Upload failed. Tap Retry.',
+                errorCode: err instanceof MobileApiError ? err.code : 'UPLOAD_FAILED',
+              }
+            : prev,
+        );
+      }
     } finally {
+      uploadAbortRef.current = null;
       setUploading(false);
     }
+  }
+
+  async function handleUploadPersonalFile() {
+    setStatusError(null);
+    const pick = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+    if (pick.canceled || !pick.assets?.[0]) return;
+    const asset = pick.assets[0];
+    await startPersonalUpload({
+      uri: asset.uri,
+      fileName: asset.name,
+      mimeType: asset.mimeType ?? 'application/octet-stream',
+      ...(typeof asset.size === 'number' && asset.size > 0 ? { sizeBytes: asset.size } : {}),
+      folderId: activeFolderId || null,
+    });
   }
 
   return (
@@ -213,6 +280,89 @@ export default function LibraryScreen() {
           placeholderTextColor={colors.muted}
           style={[styles.input, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
         />
+
+        {pendingUpload && (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface,
+                borderColor: pendingUpload.status === 'failed' ? colors.danger : colors.primary,
+                gap: 8,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={2} style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
+                  {pendingUpload.fileName}
+                </Text>
+                <Text
+                  style={{
+                    color: pendingUpload.status === 'failed' ? colors.danger : colors.muted,
+                    fontSize: 12,
+                    marginTop: 2,
+                  }}
+                >
+                  {pendingUpload.status === 'uploading'
+                    ? `Uploading ${pendingUpload.progress}%...`
+                    : pendingUpload.error ?? 'Upload failed'}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {pendingUpload.status === 'uploading' ? (
+                  <Pressable
+                    onPress={() => uploadAbortRef.current?.abort()}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                    }}
+                  >
+                    <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>Cancel</Text>
+                  </Pressable>
+                ) : (
+                  <>
+                    {pendingUpload.errorCode !== 'UNSUPPORTED_FILE_TYPE' &&
+                      pendingUpload.errorCode !== 'FILE_TOO_LARGE' &&
+                      pendingUpload.errorCode !== 'EMPTY_FILE' && (
+                        <Pressable
+                          onPress={() => void startPersonalUpload(pendingUpload)}
+                          style={{
+                            backgroundColor: colors.primary,
+                            borderRadius: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                          }}
+                        >
+                          <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>Retry</Text>
+                        </Pressable>
+                      )}
+                    <Pressable
+                      onPress={() => setPendingUpload(null)}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>Dismiss</Text>
+                    </Pressable>
+                  </>
+                )}
+              </View>
+            </View>
+            {pendingUpload.status === 'uploading' && (
+              <View style={{ height: 3, borderRadius: 999, backgroundColor: colors.border, overflow: 'hidden' }}>
+                <View style={{ height: 3, width: `${pendingUpload.progress}%`, backgroundColor: colors.primary }} />
+              </View>
+            )}
+          </View>
+        )}
 
         {statusError && (
           <View style={{ backgroundColor: colors.danger, borderRadius: 12, padding: 12 }}>

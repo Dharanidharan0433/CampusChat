@@ -406,4 +406,89 @@ describe('V10 Functional Stabilization (Uploads, Idempotency, Avatar Sync & Reti
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it('V12: supports Bearer PDF/PPTX/DOCX uploads without CSRF cookies, idempotent finalize, and strict unauthorized 403 isolation', async () => {
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const alice = await createVerifiedUser(`v12a-${suffix}`);
+    const bob = await createVerifiedUser(`v12b-${suffix}`);
+    const eve = await createVerifiedUser(`v12e-${suffix}`);
+
+    // Direct conversation Alice -> Bob (without Eve)
+    const dmRes = await request(app)
+      .post('/api/v1/conversations/direct')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ targetUserId: bob.user.id })
+      .expect(201);
+    const convId = dmRes.body.conversation.id as string;
+
+    const samples = [
+      {
+        name: 'Operating_Systems_Unit_2.pdf',
+        mime: 'application/pdf',
+        buf: Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF'),
+      },
+      {
+        name: 'Architecture_Slides.pptx',
+        mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        buf: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]),
+      },
+      {
+        name: 'Lab_Report.docx',
+        mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        buf: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]),
+      },
+    ];
+
+    const attachmentIds: string[] = [];
+    const fileUrls: string[] = [];
+    for (const s of samples) {
+      const presign = await request(app)
+        .post('/api/v1/uploads/presign')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ fileName: s.name, mimeType: s.mime, sizeBytes: s.buf.length })
+        .expect(201);
+
+      await request(app)
+        .put(presign.body.uploadUrl as string)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('Content-Type', s.mime)
+        .send(s.buf)
+        .expect(200);
+
+      // Idempotent finalize works repeatedly
+      const fin1 = await request(app)
+        .post(`/api/v1/uploads/${presign.body.attachment.id}/finalize`)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .expect(200);
+      const fin2 = await request(app)
+        .post(`/api/v1/uploads/${presign.body.attachment.id}/finalize`)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .expect(200);
+      expect(fin1.body.sha256Hash).toBeTruthy();
+      expect(fin2.body.sha256Hash).toBe(fin1.body.sha256Hash);
+
+      attachmentIds.push(presign.body.attachment.id as string);
+      fileUrls.push(presign.body.attachment.url as string);
+    }
+
+    // Send message with attachment + retry identical clientTempId -> no duplicate DB message
+    const clientTempId = `v12-att-${suffix}`;
+    const m1 = await request(app)
+      .post(`/api/v1/conversations/${convId}/messages`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ body: 'Unit 2 materials', attachmentIds, clientTempId })
+      .expect(201);
+    const m2 = await request(app)
+      .post(`/api/v1/conversations/${convId}/messages`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ body: 'Unit 2 materials', attachmentIds, clientTempId })
+      .expect(201);
+    expect(m2.body.message.id).toBe(m1.body.message.id);
+
+    // Bob can read/download every attachment; Eve (non-participant) receives 403
+    for (const fileUrl of fileUrls) {
+      await request(app).get(fileUrl).set('Authorization', `Bearer ${bob.token}`).expect(200);
+      await request(app).get(fileUrl).set('Authorization', `Bearer ${eve.token}`).expect(403);
+    }
+  });
 });

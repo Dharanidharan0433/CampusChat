@@ -8,9 +8,11 @@ import {
   SendMessageSchema,
   SetCredentialSchema,
   computePasswordStrength,
+  formatAttachmentMetadata,
   formatFileSizeLabel,
   formatFileTypeLabel,
   normalizePhoneNumber,
+  resolveAttachmentDisplayName,
   sha256HexSync,
 } from './index.js';
 
@@ -137,5 +139,10 @@ describe('@mca/shared schemas & password policy', () => {
     expect(formatFileTypeLabel('application/octet-stream', 'slides.pptx')).toBe('PPTX');
     expect(formatFileSizeLabel(231 * 1024)).toBe('231 KB');
     expect(formatFileSizeLabel(1.5 * 1024 * 1024)).toBe('1.5 MB');
+
+    expect(resolveAttachmentDisplayName('', '/api/v1/uploads/files/u1%2F00000000-0000-0000-0000-000000000000-Syllabus.pdf')).toBe('Syllabus.pdf');
+    expect(formatAttachmentMetadata('application/pdf', 'Syllabus.pdf', 0)).toBe('PDF');
+    expect(formatAttachmentMetadata('application/pdf', 'Syllabus.pdf', 231 * 1024)).toBe('PDF · 231 KB');
+    expect(formatAttachmentMetadata('application/octet-stream', 'Slides.ppt', null)).toBe('PPT');
   });
 });

@@ -212,14 +212,26 @@ function putWithProgress(params: {
         params.onProgress?.(100);
         resolve();
       } else {
+        let errCode = 'UPLOAD_FAILED';
         let errMessage = `Upload failed (${xhr.status})`;
         try {
-          const parsed = JSON.parse(xhr.responseText) as { error?: { message?: string } };
+          const parsed = JSON.parse(xhr.responseText) as { error?: { code?: string; message?: string } };
+          if (parsed?.error?.code) errCode = parsed.error.code;
           if (parsed?.error?.message) errMessage = parsed.error.message;
         } catch {
-          // XML/non-JSON storage response
+          const xmlCode = (xhr.responseText || '').match(/<Code>([^<]+)<\/Code>/i)?.[1];
+          const xmlMsg = (xhr.responseText || '').match(/<Message>([^<]+)<\/Message>/i)?.[1];
+          if (xmlCode) errCode = xmlCode;
+          if (xmlMsg) errMessage = xmlMsg;
+          if (
+            xhr.status === 403 &&
+            /expired|accessdenied|signaturedoesnotmatch/i.test(`${errCode} ${errMessage}`)
+          ) {
+            errCode = 'UPLOAD_URL_EXPIRED';
+            errMessage = 'Upload link expired. Please retry.';
+          }
         }
-        reject(new ApiError(xhr.status, 'UPLOAD_FAILED', errMessage));
+        reject(new ApiError(xhr.status, errCode, errMessage));
       }
     };
 
@@ -314,11 +326,23 @@ export async function uploadFileAttachment(
         onProgress: options?.onProgress,
         signal: options?.signal,
       });
-      const finalized = await apiFetch<{ attachment: AttachmentDTO }>(
-        `/api/v1/uploads/${presign.attachment.id}/finalize`,
-        { method: 'POST', signal: options?.signal },
-      );
-      return finalized.attachment;
+      let finalized: { attachment: AttachmentDTO } | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          finalized = await apiFetch<{ attachment: AttachmentDTO }>(
+            `/api/v1/uploads/${presign.attachment.id}/finalize`,
+            { method: 'POST', signal: options?.signal },
+          );
+          break;
+        } catch (finErr) {
+          const isWakeup =
+            finErr instanceof ApiError &&
+            ([502, 503, 504].includes(finErr.status) || finErr.code === 'NETWORK_ERROR');
+          if (!isWakeup || attempt === 1 || options?.signal?.aborted) throw finErr;
+          await new Promise((r) => setTimeout(r, 800));
+        }
+      }
+      return finalized!.attachment;
     } catch (err) {
       // Fallback to authorized same-origin relay if direct object-storage PUT is blocked by a strict network/proxy
       if (

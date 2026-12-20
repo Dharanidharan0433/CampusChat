@@ -1,5 +1,11 @@
 import type { ReactNode } from 'react';
-import { formatFileSizeLabel, formatFileTypeLabel } from '@mca/shared';
+import {
+  formatAttachmentMetadata,
+  formatFileSizeLabel,
+  formatFileTypeLabel,
+  resolveAttachmentDisplayName,
+  resolveUploadMimeType,
+} from '@mca/shared';
 import {
   Download,
   ExternalLink,
@@ -93,10 +99,14 @@ export function AttachmentCard({
   onOpen?: () => void;
   extraActions?: ReactNode;
 }) {
+  const safeName = resolveAttachmentDisplayName(attachment.originalName, attachment.url, 'Document');
+  const effectiveMime =
+    resolveUploadMimeType(safeName, attachment.mimeType) ?? attachment.mimeType ?? 'application/octet-stream';
+  const safeSize = typeof attachment.sizeBytes === 'number' && Number.isFinite(attachment.sizeBytes) ? attachment.sizeBytes : 0;
   const state = useAttachmentDownloadState(attachment.id);
   const isMine = variant === 'bubble-mine';
-  const isAudio = attachment.mimeType.startsWith('audio/') || Boolean(attachment.isVoiceNote);
-  const isVideo = attachment.mimeType.startsWith('video/');
+  const isAudio = effectiveMime.startsWith('audio/') || Boolean(attachment.isVoiceNote);
+  const isVideo = effectiveMime.startsWith('video/');
 
   const cardContainerClass = isMine
     ? 'bg-[#D3E3FA]/75 border-[#BFD5F6] text-[#182230] dark:bg-[#162C4A] dark:border-[#2C4E7E] dark:text-[#F1F5F9]'
@@ -165,9 +175,9 @@ export function AttachmentCard({
       .catch(() => undefined);
   };
 
-  const visual = getFileVisualMeta(attachment.mimeType, attachment.originalName);
+  const visual = getFileVisualMeta(effectiveMime, safeName);
   const FileTypeIcon = visual.Icon;
-  const metaSummary = subtitle ?? `${visual.label} · ${formatAttachmentBytes(attachment.sizeBytes)}`;
+  const metaSummary = subtitle ?? formatAttachmentMetadata(effectiveMime, safeName, safeSize);
 
   return (
     <div className={`p-3 rounded-xl border text-sm space-y-2 max-w-full ${cardContainerClass}`}>

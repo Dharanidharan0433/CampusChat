@@ -19,15 +19,18 @@ import { Stack, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
-import type {
-  AttachmentDTO,
-  CommunityDTO,
-  ConversationDTO,
-  MessageDTO,
-  MessageType,
-  PublicUserDTO,
+import {
+  formatFileSizeLabel,
+  resolveUploadMimeType,
+  type AttachmentDTO,
+  type CommunityDTO,
+  type ConversationDTO,
+  type MessageDTO,
+  type MessageType,
+  type PublicUserDTO,
 } from '@mca/shared';
 
 interface MessageReceiptInfo {
@@ -43,7 +46,13 @@ import { ConversationInfoSheet } from './ConversationInfoSheet';
 import { MobileAttachmentCard } from './MobileAttachmentCard';
 import { SaveKnowledgeSheet } from './SaveKnowledgeSheet';
 import { VoiceRecorderBar } from './VoiceRecorderBar';
-import { mobileFetch, MobileApiError, uploadMobileFile } from '../lib/api';
+import {
+  mobileFetch,
+  MobileApiError,
+  prepareMobileUploadFile,
+  uploadMobileFile,
+  type PreparedMobileUploadFile,
+} from '../lib/api';
 import {
   cacheSentAttachmentLocally,
   enqueueOutboundMessage,
@@ -70,6 +79,8 @@ type StagedAttachment = {
   status: 'ready' | 'uploading' | 'failed' | 'uploaded';
   progress?: number;
   error?: string | null;
+  errorCode?: string | null;
+  preparedFile?: PreparedMobileUploadFile;
   uploadedAttachment?: AttachmentDTO;
 };
 
@@ -111,6 +122,8 @@ export function MobileChatConversation({
   const { user, colors, darkMode, typingByConv } = useMobileStore();
   const flatListRef = useRef<FlatList<LocalMessageItem>>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const sendingComposerRef = useRef(false);
+  const batchClientTempIdRef = useRef<string | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
@@ -705,17 +718,98 @@ export function MobileChatConversation({
     }
   }
 
+  async function retrySingleStagedAttachment(localId: string) {
+    if (sendingComposerRef.current) return;
+    const item = stagedAttachments.find((s) => s.localId === localId);
+    if (!item || item.uploadedAttachment) return;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    setStagedAttachments((prev) =>
+      prev.map((s) =>
+        s.localId === localId ? { ...s, status: 'uploading', progress: 5, error: null, errorCode: null } : s,
+      ),
+    );
+    setUploadProgress(5);
+    try {
+      const uploaded = await uploadMobileFile({
+        uri: item.uri,
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        sizeBytes: item.sizeBytes,
+        preparedFile: item.preparedFile,
+        onProgress: (pct) => {
+          setUploadProgress(pct);
+          setStagedAttachments((prev) =>
+            prev.map((s) => (s.localId === localId ? { ...s, progress: pct } : s)),
+          );
+        },
+        signal: controller.signal,
+      });
+      await cacheSentAttachmentLocally({
+        id: uploaded.id,
+        title: uploaded.originalName,
+        sourceUri: item.preparedFile?.localUri ?? item.uri,
+        originalName: uploaded.originalName,
+        mimeType: uploaded.mimeType,
+        sizeBytes: uploaded.sizeBytes,
+        communityId: conversation?.communityId ?? communityId ?? null,
+      });
+      setStagedAttachments((prev) =>
+        prev.map((s) =>
+          s.localId === localId
+            ? { ...s, status: 'uploaded', progress: 100, error: null, errorCode: null, uploadedAttachment: uploaded }
+            : s,
+        ),
+      );
+    } catch (err) {
+      const cancelled = err instanceof MobileApiError && err.code === 'UPLOAD_CANCELLED';
+      const errMsg = cancelled
+        ? 'Upload cancelled'
+        : err instanceof MobileApiError
+          ? err.message
+          : 'Upload failed. Tap Retry.';
+      setStagedAttachments((prev) =>
+        prev.map((s) =>
+          s.localId === localId
+            ? {
+                ...s,
+                status: 'failed',
+                error: errMsg,
+                errorCode: err instanceof MobileApiError ? err.code : 'UPLOAD_FAILED',
+              }
+            : s,
+        ),
+      );
+    } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
+    }
+  }
+
   async function handleSendComposer() {
+    if (sendingComposerRef.current) return;
     if (editingMsg || stagedAttachments.length === 0) {
       await sendTextOrAttachment(draft);
       return;
     }
 
+    const nonRetryable = stagedAttachments.find(
+      (s) => s.status === 'failed' && (s.errorCode === 'UNSUPPORTED_FILE_TYPE' || s.errorCode === 'FILE_TOO_LARGE' || s.errorCode === 'EMPTY_FILE'),
+    );
+    if (nonRetryable) {
+      return;
+    }
+
+    sendingComposerRef.current = true;
     setStatusError(null);
     const snapshot = [...stagedAttachments];
     const uploadedList: AttachmentDTO[] = [];
     const controller = new AbortController();
     uploadAbortRef.current = controller;
+    if (!batchClientTempIdRef.current) {
+      batchClientTempIdRef.current = makeTempId();
+    }
+    const batchTempId = batchClientTempIdRef.current;
 
     try {
       for (const item of snapshot) {
@@ -727,7 +821,11 @@ export function MobileChatConversation({
           continue;
         }
         setStagedAttachments((prev) =>
-          prev.map((s) => (s.localId === item.localId ? { ...s, status: 'uploading', progress: 5, error: null } : s)),
+          prev.map((s) =>
+            s.localId === item.localId
+              ? { ...s, status: 'uploading', progress: 5, error: null, errorCode: null }
+              : s,
+          ),
         );
         setUploadProgress(5);
         try {
@@ -736,6 +834,7 @@ export function MobileChatConversation({
             fileName: item.fileName,
             mimeType: item.mimeType,
             sizeBytes: item.sizeBytes,
+            preparedFile: item.preparedFile,
             onProgress: (pct) => {
               setUploadProgress(pct);
               setStagedAttachments((prev) =>
@@ -747,7 +846,7 @@ export function MobileChatConversation({
           await cacheSentAttachmentLocally({
             id: uploaded.id,
             title: uploaded.originalName,
-            sourceUri: item.uri,
+            sourceUri: item.preparedFile?.localUri ?? item.uri,
             originalName: uploaded.originalName,
             mimeType: uploaded.mimeType,
             sizeBytes: uploaded.sizeBytes,
@@ -756,7 +855,14 @@ export function MobileChatConversation({
           setStagedAttachments((prev) =>
             prev.map((s) =>
               s.localId === item.localId
-                ? { ...s, status: 'uploaded', progress: 100, uploadedAttachment: uploaded }
+                ? {
+                    ...s,
+                    status: 'uploaded',
+                    progress: 100,
+                    error: null,
+                    errorCode: null,
+                    uploadedAttachment: uploaded,
+                  }
                 : s,
             ),
           );
@@ -767,27 +873,37 @@ export function MobileChatConversation({
               ? 'Upload cancelled'
               : err instanceof MobileApiError
                 ? err.message
-                : 'Upload failed';
+                : 'Upload failed. Tap Retry.';
           setStagedAttachments((prev) =>
-            prev.map((s) => (s.localId === item.localId ? { ...s, status: 'failed', error: errMsg } : s)),
+            prev.map((s) =>
+              s.localId === item.localId
+                ? {
+                    ...s,
+                    status: 'failed',
+                    error: errMsg,
+                    errorCode: err instanceof MobileApiError ? err.code : 'UPLOAD_FAILED',
+                  }
+                : s,
+            ),
           );
-          setStatusError(errMsg);
           return;
         }
       }
 
       const captionToSend = draft.trim();
       setStagedAttachments([]);
+      batchClientTempIdRef.current = null;
       setDraft('');
       syncDraft('');
       await sendTextOrAttachment(
         captionToSend,
         uploadedList.map((u) => u.id),
         'FILE',
-        undefined,
+        batchTempId,
         uploadedList,
       );
     } finally {
+      sendingComposerRef.current = false;
       uploadAbortRef.current = null;
       setUploadProgress(null);
     }
@@ -801,24 +917,59 @@ export function MobileChatConversation({
     kind: 'image' | 'video' | 'document';
   }) {
     setStatusError(null);
+    const localId = makeTempId();
+    const resolvedMime = resolveUploadMimeType(file.fileName, file.mimeType) ?? file.mimeType;
+    let added = false;
     setStagedAttachments((prev) => {
       if (prev.length >= 5) {
         setStatusError('You can attach up to 5 files per message.');
         return prev;
       }
+      added = true;
       return [
         ...prev,
         {
-          localId: makeTempId(),
+          localId,
           uri: file.uri,
           fileName: file.fileName,
-          mimeType: file.mimeType,
+          mimeType: resolvedMime,
           sizeBytes: file.sizeBytes,
           kind: file.kind,
           status: 'ready',
         },
       ];
     });
+    if (!added) return;
+
+    void prepareMobileUploadFile({
+      uri: file.uri,
+      fileName: file.fileName,
+      mimeType: resolvedMime,
+      sizeBytes: file.sizeBytes,
+    })
+      .then((prepared) => {
+        setStagedAttachments((prev) =>
+          prev.map((s) =>
+            s.localId === localId
+              ? {
+                  ...s,
+                  mimeType: prepared.mimeType,
+                  sizeBytes: prepared.sizeBytes,
+                  preparedFile: prepared,
+                }
+              : s,
+          ),
+        );
+      })
+      .catch((err) => {
+        const msg = err instanceof MobileApiError ? err.message : 'Unable to read selected file.';
+        const code = err instanceof MobileApiError ? err.code : 'FILE_PREP_FAILED';
+        setStagedAttachments((prev) =>
+          prev.map((s) =>
+            s.localId === localId ? { ...s, status: 'failed', error: msg, errorCode: code } : s,
+          ),
+        );
+      });
   }
 
   async function handlePickGallery() {
@@ -1456,18 +1607,18 @@ export function MobileChatConversation({
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 8,
-                  padding: 6,
+                  padding: 7,
                   borderRadius: 12,
                   borderWidth: 1,
                   borderColor: att.status === 'failed' ? colors.danger : colors.border,
                   backgroundColor: colors.subtle,
-                  maxWidth: 230,
+                  maxWidth: 268,
                 }}
               >
                 {att.kind === 'image' ? (
                   <Image
                     source={{ uri: att.uri }}
-                    style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: colors.border }}
+                    style={{ width: 52, height: 52, borderRadius: 8, backgroundColor: colors.border, flexShrink: 0 }}
                     resizeMode="cover"
                   />
                 ) : (
@@ -1479,6 +1630,7 @@ export function MobileChatConversation({
                       backgroundColor: colors.primarySoft,
                       alignItems: 'center',
                       justifyContent: 'center',
+                      flexShrink: 0,
                     }}
                   >
                     <Ionicons
@@ -1488,26 +1640,34 @@ export function MobileChatConversation({
                     />
                   </View>
                 )}
-                <View style={{ flex: 1, minWidth: 80 }}>
-                  <Text numberOfLines={1} style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                <View style={{ flex: 1, minWidth: 96, flexShrink: 1 }}>
+                  <Text numberOfLines={2} style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
                     {att.fileName}
                   </Text>
-                  <Text style={{ color: att.status === 'failed' ? colors.danger : colors.muted, fontSize: 11 }}>
+                  <Text
+                    numberOfLines={2}
+                    style={{ color: att.status === 'failed' ? colors.danger : colors.muted, fontSize: 11 }}
+                  >
                     {att.status === 'uploading'
                       ? `Uploading ${att.progress ?? 0}%`
-                      : att.status === 'failed'
-                        ? att.error ?? 'Failed'
-                        : att.sizeBytes
-                          ? `${Math.max(1, Math.round(att.sizeBytes / 1024))} KB`
-                          : 'Ready to send'}
+                      : att.status === 'uploaded'
+                        ? 'Uploaded · Tap Send'
+                        : att.status === 'failed'
+                          ? att.error ?? 'Upload failed'
+                          : att.sizeBytes
+                            ? `${formatFileSizeLabel(att.sizeBytes)} · Ready`
+                            : 'Ready to send'}
                   </Text>
-                  {att.status === 'failed' && (
+                  {att.status === 'failed' &&
+                    att.errorCode !== 'UNSUPPORTED_FILE_TYPE' &&
+                    att.errorCode !== 'FILE_TOO_LARGE' &&
+                    att.errorCode !== 'EMPTY_FILE' && (
                     <Pressable
-                      onPress={() => void handleSendComposer()}
-                      style={{ marginTop: 2 }}
+                      onPress={() => void retrySingleStagedAttachment(att.localId)}
+                      style={{ marginTop: 3, alignSelf: 'flex-start' }}
                       accessibilityLabel={`Retry ${att.fileName}`}
                     >
-                      <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>Retry</Text>
+                      <Text style={{ color: colors.primary, fontSize: 11.5, fontWeight: '700' }}>Retry Upload</Text>
                     </Pressable>
                   )}
                 </View>
@@ -1515,6 +1675,9 @@ export function MobileChatConversation({
                   onPress={() => {
                     if (att.status === 'uploading' && uploadAbortRef.current) {
                       uploadAbortRef.current.abort();
+                    }
+                    if (att.preparedFile?.tempCacheUri) {
+                      void FileSystem.deleteAsync(att.preparedFile.tempCacheUri, { idempotent: true }).catch(() => undefined);
                     }
                     setStagedAttachments((prev) => prev.filter((s) => s.localId !== att.localId));
                   }}

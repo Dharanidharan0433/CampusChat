@@ -1,7 +1,13 @@
 import { useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { formatFileSizeLabel, formatFileTypeLabel } from '@mca/shared';
+import {
+  formatAttachmentMetadata,
+  formatFileSizeLabel,
+  formatFileTypeLabel,
+  resolveAttachmentDisplayName,
+  resolveUploadMimeType,
+} from '@mca/shared';
 import {
   cancelOfflineDownload,
   downloadFileToOffline,
@@ -46,9 +52,9 @@ export function MobileAttachmentCard({
   attachment: {
     id: string;
     url: string;
-    originalName: string;
-    mimeType: string;
-    sizeBytes: number;
+    originalName?: string | null;
+    mimeType?: string | null;
+    sizeBytes?: number | null;
     durationMs?: number | null;
     isVoiceNote?: boolean;
   };
@@ -64,9 +70,17 @@ export function MobileAttachmentCard({
   const [imageOpen, setImageOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
 
-  const isImage = attachment.mimeType.startsWith('image/');
-  const isAudio = attachment.mimeType.startsWith('audio/') || Boolean(attachment.isVoiceNote);
-  const isVideo = attachment.mimeType.startsWith('video/');
+  const resolvedFileName = resolveAttachmentDisplayName(attachment.originalName, attachment.url, 'Document');
+  const displayName = title?.trim() ? title.trim() : resolvedFileName;
+  const effectiveMime =
+    resolveUploadMimeType(resolvedFileName, attachment.mimeType) ??
+    attachment.mimeType ??
+    'application/octet-stream';
+  const safeSizeBytes = typeof attachment.sizeBytes === 'number' && Number.isFinite(attachment.sizeBytes) ? attachment.sizeBytes : 0;
+
+  const isImage = effectiveMime.startsWith('image/');
+  const isAudio = effectiveMime.startsWith('audio/') || Boolean(attachment.isVoiceNote);
+  const isVideo = effectiveMime.startsWith('video/');
 
   const cardSurface = invertedBubble
     ? darkMode
@@ -79,16 +93,21 @@ export function MobileAttachmentCard({
       : '#BFD5F6'
     : colors.border;
   const primaryText = invertedBubble ? colors.bubbleMineText : colors.text;
+  const mutedText = invertedBubble
+    ? darkMode
+      ? '#94A3B8'
+      : '#475569'
+    : colors.muted;
 
   const startDownloadAndOptionallyOpen = async (openWhenDone: boolean) => {
     try {
       const rec = await downloadFileToOffline({
         id: attachment.id,
-        title: title ?? attachment.originalName,
+        title: displayName,
         url: attachment.url,
-        originalName: attachment.originalName,
-        mimeType: attachment.mimeType,
-        sizeBytes: attachment.sizeBytes,
+        originalName: resolvedFileName,
+        mimeType: effectiveMime,
+        sizeBytes: safeSizeBytes,
         communityId: communityId ?? null,
         category: category ?? 'ATTACHMENT',
       });
@@ -111,7 +130,7 @@ export function MobileAttachmentCard({
       <>
         <Pressable
           onPress={() => setImageOpen(true)}
-          accessibilityLabel={`View image ${attachment.originalName}`}
+          accessibilityLabel={`View image ${displayName}`}
           style={{
             marginTop: 6,
             borderRadius: 12,
@@ -129,8 +148,14 @@ export function MobileAttachmentCard({
         <ImageLightboxModal
           visible={imageOpen}
           uri={state.record?.localUri ?? attachment.url}
-          title={title ?? attachment.originalName}
-          attachment={attachment}
+          title={displayName}
+          attachment={{
+            id: attachment.id,
+            url: attachment.url,
+            originalName: resolvedFileName,
+            mimeType: effectiveMime,
+            sizeBytes: safeSizeBytes,
+          }}
           onClose={() => setImageOpen(false)}
         />
       </>
@@ -144,7 +169,7 @@ export function MobileAttachmentCard({
           uri={attachment.url}
           localUri={state.record?.localUri}
           durationMs={attachment.durationMs}
-          title={attachment.isVoiceNote ? 'Voice message' : attachment.originalName}
+          title={attachment.isVoiceNote ? 'Voice message' : displayName}
           inverted={invertedBubble && darkMode}
         />
       </View>
@@ -176,23 +201,24 @@ export function MobileAttachmentCard({
               backgroundColor: colors.primary,
               alignItems: 'center',
               justifyContent: 'center',
+              flexShrink: 0,
             }}
           >
             <Ionicons name="play" size={18} color="#FFFFFF" />
           </View>
-          <View style={{ flex: 1 }}>
-            <Text numberOfLines={1} style={{ fontWeight: '700', fontSize: 13, color: primaryText }}>
-              {title ?? attachment.originalName}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={2} style={{ fontWeight: '700', fontSize: 13, color: primaryText }}>
+              {displayName}
             </Text>
-            <Text style={{ fontSize: 11, color: colors.muted }}>
-              Video · {formatFileSizeLabel(attachment.sizeBytes)} · Tap to play
+            <Text numberOfLines={1} style={{ fontSize: 11, color: mutedText, marginTop: 2 }}>
+              {safeSizeBytes > 0 ? `Video · ${formatFileSizeLabel(safeSizeBytes)} · Tap to play` : 'Video · Tap to play'}
             </Text>
           </View>
         </Pressable>
         <VideoPlayerModal
           visible={videoOpen}
           uri={state.record?.localUri ?? attachment.url}
-          title={title ?? attachment.originalName}
+          title={displayName}
           onClose={() => setVideoOpen(false)}
         />
       </>
@@ -200,129 +226,181 @@ export function MobileAttachmentCard({
   }
 
   // Document / PDF / Slide / Spreadsheet Card
-  const typeLabel = formatFileTypeLabel(attachment.mimeType, attachment.originalName);
+  const typeLabel = formatFileTypeLabel(effectiveMime, resolvedFileName);
   const badge = getDocBadgeConfig(typeLabel);
-  const sizeLabel = formatFileSizeLabel(attachment.sizeBytes);
-  const displayName = title ?? attachment.originalName;
+  const metaSummary = formatAttachmentMetadata(effectiveMime, resolvedFileName, safeSizeBytes);
 
-  const handleOpenPress = () => {
+  const handleOpenPress = async () => {
     if (state.status === 'downloaded' && state.record) {
       if (onOpenRecord) {
         onOpenRecord(state.record);
-      } else {
-        void openOfflineFileRecord(state.record).catch((err) =>
-          Alert.alert('Unable to open file', err instanceof Error ? err.message : 'Try downloading again'),
-        );
+        return;
       }
-      return;
+      try {
+        await openOfflineFileRecord(state.record);
+        return;
+      } catch (err) {
+        const code = (err as Error & { code?: string })?.code;
+        if (code !== 'LOCAL_FILE_MISSING') {
+          Alert.alert('Unable to open file', err instanceof Error ? err.message : 'Please try again.');
+          return;
+        }
+      }
     }
-    void startDownloadAndOptionallyOpen(true);
+    await startDownloadAndOptionallyOpen(true);
   };
 
+  const canTapCardToOpen = state.status === 'downloaded' || isSender;
+
   return (
-    <View
+    <Pressable
+      onPress={() => {
+        if (state.status === 'downloading') return;
+        if (canTapCardToOpen) {
+          void handleOpenPress();
+        } else {
+          void startDownloadAndOptionallyOpen(false);
+        }
+      }}
+      accessibilityLabel={canTapCardToOpen ? `Open ${displayName}` : `Download ${displayName}`}
       style={{
         marginTop: 6,
         borderRadius: 12,
         padding: 10,
         backgroundColor: cardSurface,
         borderWidth: 1,
-        borderColor: cardBorder,
+        borderColor: state.status === 'failed' ? colors.danger : cardBorder,
         gap: 8,
+        maxWidth: '100%',
       }}
     >
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-          <View
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 10,
-              backgroundColor: badge.tintSoft,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Ionicons name={badge.icon} size={20} color={badge.tint} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text numberOfLines={1} style={{ fontWeight: '700', fontSize: 13, color: primaryText }}>
-              {displayName}
-            </Text>
-            <Text numberOfLines={1} style={{ fontSize: 11, color: colors.muted }}>
-              {typeLabel} · {sizeLabel}
-              {state.status === 'downloaded' && !isSender ? ' · Downloaded' : ''}
-            </Text>
-          </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
+        <View
+          style={{
+            width: 40,
+            height: 40,
+            borderRadius: 10,
+            backgroundColor: badge.tintSoft,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}
+        >
+          <Ionicons name={badge.icon} size={20} color={badge.tint} />
         </View>
 
-        {state.status === 'downloading' ? (
-          <Pressable
-            onPress={() => void cancelOfflineDownload(attachment.id)}
-            style={{
-              backgroundColor: colors.surface,
-              borderWidth: 1,
-              borderColor: colors.border,
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 8,
-            }}
+        <View style={{ flex: 1, minWidth: 0, flexShrink: 1 }}>
+          <Text
+            numberOfLines={2}
+            ellipsizeMode="tail"
+            style={{ fontWeight: '700', fontSize: 13.5, lineHeight: 18, color: primaryText }}
           >
-            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
-              {state.progress}% · Cancel
-            </Text>
-          </Pressable>
-        ) : state.status === 'downloaded' || isSender ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {displayName}
+          </Text>
+          <Text numberOfLines={1} style={{ fontSize: 11.5, color: mutedText, marginTop: 2 }}>
+            {metaSummary}
+            {state.status === 'downloaded' && !isSender ? ' · Offline' : ''}
+          </Text>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {state.status === 'downloading' ? (
             <Pressable
-              onPress={handleOpenPress}
-              accessibilityLabel={`Open ${displayName}`}
+              onPress={() => void cancelOfflineDownload(attachment.id)}
+              accessibilityLabel={`Cancel download ${displayName}`}
               style={{
-                backgroundColor: colors.primary,
-                paddingHorizontal: 12,
-                paddingVertical: 6,
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+                paddingHorizontal: 10,
+                minHeight: 34,
                 borderRadius: 8,
+                justifyContent: 'center',
               }}
             >
-              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>Open</Text>
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
+                {state.progress}% · Cancel
+              </Text>
             </Pressable>
-            {state.status === 'downloaded' && !isSender && (
+          ) : state.status === 'downloaded' || isSender ? (
+            <>
               <Pressable
-                onPress={() => {
-                  Alert.alert('Remove Local Copy', `Remove ${displayName} from offline storage?`, [
-                    { text: 'Cancel', style: 'cancel' },
-                    {
-                      text: 'Remove',
-                      style: 'destructive',
-                      onPress: () => void removeOfflineResource(attachment.id),
-                    },
-                  ]);
+                onPress={() => void handleOpenPress()}
+                accessibilityLabel={`Open ${displayName}`}
+                style={{
+                  backgroundColor: colors.primary,
+                  paddingHorizontal: 11,
+                  minHeight: 34,
+                  borderRadius: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
                 }}
-                hitSlop={6}
-                accessibilityLabel={`Remove download ${displayName}`}
               >
-                <Ionicons name="trash-outline" size={17} color={colors.muted} />
+                <Ionicons name="open-outline" size={14} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>Open</Text>
               </Pressable>
-            )}
-          </View>
-        ) : (
-          <Pressable
-            onPress={() => void startDownloadAndOptionallyOpen(false)}
-            accessibilityLabel={`Download ${displayName}`}
-            style={{
-              backgroundColor: colors.surface,
-              borderWidth: 1,
-              borderColor: colors.border,
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-              borderRadius: 8,
-            }}
-          >
-            <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12 }}>
-              {state.status === 'failed' ? 'Retry' : 'Download'}
-            </Text>
-          </Pressable>
-        )}
+              {state.status === 'downloaded' && !isSender && (
+                <Pressable
+                  onPress={() => {
+                    Alert.alert('Remove Local Copy', `Remove ${displayName} from offline storage?`, [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Remove',
+                        style: 'destructive',
+                        onPress: () => void removeOfflineResource(attachment.id),
+                      },
+                    ]);
+                  }}
+                  hitSlop={6}
+                  accessibilityLabel={`Remove download ${displayName}`}
+                  style={{
+                    minWidth: 32,
+                    minHeight: 34,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={17} color={mutedText} />
+                </Pressable>
+              )}
+            </>
+          ) : state.status === 'failed' ? (
+            <Pressable
+              onPress={() => void startDownloadAndOptionallyOpen(false)}
+              accessibilityLabel={`Retry download ${displayName}`}
+              style={{
+                backgroundColor: colors.danger,
+                paddingHorizontal: 10,
+                minHeight: 34,
+                borderRadius: 8,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <Ionicons name="refresh-outline" size={14} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>Retry</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => void startDownloadAndOptionallyOpen(false)}
+              accessibilityLabel={`Download ${displayName}`}
+              style={{
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+                width: 38,
+                height: 36,
+                borderRadius: 9,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="download-outline" size={18} color={colors.primary} />
+            </Pressable>
+          )}
+        </View>
       </View>
 
       {state.status === 'downloading' ? (
@@ -332,8 +410,8 @@ export function MobileAttachmentCard({
       ) : null}
 
       {state.status === 'failed' && state.error ? (
-        <Text style={{ fontSize: 11, color: colors.danger }}>{state.error}</Text>
+        <Text style={{ fontSize: 11.5, color: colors.danger }}>{state.error}</Text>
       ) : null}
-    </View>
+    </Pressable>
   );
 }

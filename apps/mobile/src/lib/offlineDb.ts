@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import * as FileSystem from 'expo-file-system';
+import { File as ModernFile } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as SQLite from 'expo-sqlite';
-import type { ConversationDTO, MessageDTO, PublicUserDTO, StudyResourceDTO } from '@mca/shared';
+import { resolveUploadMimeType, type ConversationDTO, type MessageDTO, type PublicUserDTO, type StudyResourceDTO } from '@mca/shared';
 import { resolveMobileFileUrl, rotateMobileTokens } from './api';
 import { getAccessToken } from './authStorage';
 
@@ -43,6 +44,7 @@ interface InFlightDownload {
   progress: number;
   cancelled: boolean;
   resumable: { cancelAsync?: () => Promise<void> } | null;
+  promise?: Promise<OfflineResourceRecord>;
 }
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
@@ -144,10 +146,40 @@ function getOfflineDir(): string {
   return `${base.endsWith('/') ? base : `${base}/`}campuschat_offline/`;
 }
 
-function sanitizeExt(filename: string): string {
-  const raw = filename.split('.').pop()?.toLowerCase() ?? 'bin';
-  const safe = raw.replace(/[^a-z0-9]/g, '').slice(0, 10);
-  return safe || 'bin';
+const MIME_TO_EXT: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'text/csv': 'csv',
+  'text/plain': 'txt',
+  'application/zip': 'zip',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'audio/mp4': 'm4a',
+  'audio/m4a': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
+};
+
+function sanitizeExt(filename: string, mimeType?: string | null): string {
+  const dotIdx = filename.lastIndexOf('.');
+  if (dotIdx !== -1) {
+    const raw = filename.slice(dotIdx + 1).toLowerCase();
+    const safe = raw.replace(/[^a-z0-9]/g, '').slice(0, 10);
+    if (safe) return safe;
+  }
+  const normalizedMime = (mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  return MIME_TO_EXT[normalizedMime] ?? 'bin';
 }
 
 export async function saveCachedUser(user: PublicUserDTO | null): Promise<void> {
@@ -301,13 +333,19 @@ export async function downloadFileToOffline(params: {
     return existing;
   }
 
+  const activeFlight = inFlightDownloads.get(params.id);
+  if (activeFlight && !activeFlight.cancelled && activeFlight.promise) {
+    return activeFlight.promise;
+  }
+
   failedErrors.delete(params.id);
   const flight: InFlightDownload = { progress: 1, cancelled: false, resumable: null };
   inFlightDownloads.set(params.id, flight);
   emitOfflineChange();
 
+  const runDownload = (async (): Promise<OfflineResourceRecord> => {
   const dir = getOfflineDir();
-  const ext = sanitizeExt(params.originalName);
+  const ext = sanitizeExt(params.originalName, params.mimeType);
   const targetUri = `${dir}${params.id}.${ext}`;
   const resolvedUrl = resolveMobileFileUrl(params.url);
 
@@ -348,10 +386,21 @@ export async function downloadFileToOffline(params: {
     }
 
     if (result && result.status === 401) {
-      token = await rotateMobileTokens();
-      if (token) {
+      const latest = await getAccessToken();
+      if (latest && latest !== token) {
+        token = latest;
         result = await attemptDownload(token);
+      } else {
+        token = await rotateMobileTokens();
+        if (token) {
+          result = await attemptDownload(token);
+        }
       }
+    }
+
+    if (!flight.cancelled && result && [502, 503, 504].includes(result.status)) {
+      await new Promise((r) => setTimeout(r, 900));
+      result = await attemptDownload(token);
     }
 
     if (flight.cancelled) {
@@ -361,7 +410,17 @@ export async function downloadFileToOffline(params: {
 
     if (!result || result.status < 200 || result.status >= 300) {
       await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
-      throw new Error(`Download failed (${result?.status ?? 'network error'})`);
+      const status = result?.status ?? 0;
+      if (status === 403) {
+        throw new Error('You do not have permission to access this file.');
+      }
+      if (status === 404) {
+        throw new Error('This file is no longer available on the server.');
+      }
+      if ([502, 503, 504].includes(status)) {
+        throw new Error('Server is waking up. Please tap Retry in a moment.');
+      }
+      throw new Error(status ? `Download failed (${status}). Tap Retry.` : 'Network error during download. Tap Retry.');
     }
 
     const fileInfo = await FileSystem.getInfoAsync(targetUri);
@@ -371,6 +430,7 @@ export async function downloadFileToOffline(params: {
     }
 
     params.onProgress?.(100);
+    const resolvedMime = resolveUploadMimeType(params.originalName, params.mimeType) ?? params.mimeType ?? 'application/octet-stream';
 
     const record: OfflineResourceRecord = {
       id: params.id,
@@ -378,7 +438,7 @@ export async function downloadFileToOffline(params: {
       communityId: params.communityId ?? null,
       communityName: params.communityName ?? null,
       category: params.category ?? 'ATTACHMENT',
-      mimeType: params.mimeType,
+      mimeType: resolvedMime,
       localUri: targetUri,
       sizeBytes: 'size' in fileInfo && typeof fileInfo.size === 'number' ? fileInfo.size : params.sizeBytes,
       lastPage: params.lastPage ?? 1,
@@ -416,6 +476,10 @@ export async function downloadFileToOffline(params: {
     emitOfflineChange(params.id);
     throw err;
   }
+  })();
+
+  flight.promise = runDownload;
+  return runDownload;
 }
 
 export async function cacheSentAttachmentLocally(params: {
@@ -436,7 +500,7 @@ export async function cacheSentAttachmentLocally(params: {
     if (!dirInfo.exists) {
       await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
     }
-    const ext = sanitizeExt(params.originalName);
+    const ext = sanitizeExt(params.originalName, params.mimeType);
     const targetUri = `${dir}${params.id}.${ext}`;
     if (params.sourceUri !== targetUri) {
       await FileSystem.copyAsync({ from: params.sourceUri, to: targetUri });
@@ -634,13 +698,29 @@ export async function openOfflineFileRecord(record: OfflineResourceRecord): Prom
   const info = await FileSystem.getInfoAsync(record.localUri).catch(() => ({ exists: false }));
   if (!info.exists) {
     await removeOfflineResource(record.id);
-    throw new Error('Local file was removed from device storage. Please download again.');
+    const missingErr = new Error('Local file was removed from device storage. Fetching from server...') as Error & {
+      code?: string;
+    };
+    missingErr.code = 'LOCAL_FILE_MISSING';
+    throw missingErr;
+  }
+  const mimeType = resolveUploadMimeType(record.localUri, record.mimeType) ?? record.mimeType;
+  if (typeof ModernFile === 'function') {
+    try {
+      const modern = new ModernFile(record.localUri);
+      if (typeof modern.preview === 'function') {
+        await modern.preview({ title: record.title, mimeType });
+        return;
+      }
+    } catch {
+      // Fall back to OS share/open sheet when no direct ACTION_VIEW handler resolves
+    }
   }
   if (!(await Sharing.isAvailableAsync())) {
     throw new Error('File opening/sharing is not supported on this device');
   }
   await Sharing.shareAsync(record.localUri, {
-    mimeType: record.mimeType,
+    mimeType,
     dialogTitle: `Open ${record.title}`,
   });
 }

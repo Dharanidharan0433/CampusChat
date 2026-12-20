@@ -561,17 +561,19 @@ export function normalizePhoneNumber(raw?: string | null, defaultCountryCode = '
 }
 
 export function formatFileTypeLabel(mimeType?: string | null, fileName?: string | null): string {
-  const mime = (mimeType ?? '').toLowerCase();
-  const ext = fileName?.includes('.') ? fileName.split('.').pop()?.toUpperCase() ?? '' : '';
+  const resolved = resolveUploadMimeType(fileName ?? '', mimeType) ?? '';
+  const mime = (resolved || mimeType || '').toLowerCase();
+  const cleanName = (fileName ?? '').trim();
+  const ext = cleanName.includes('.') ? cleanName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() ?? '' : '';
   if (mime === 'application/pdf' || ext === 'PDF') return 'PDF';
   if (mime.includes('wordprocessingml') || mime === 'application/msword' || ext === 'DOCX' || ext === 'DOC') {
-    return ext === 'DOC' ? 'DOC' : 'DOCX';
+    return ext === 'DOC' || mime === 'application/msword' ? 'DOC' : 'DOCX';
   }
   if (mime.includes('presentationml') || mime === 'application/vnd.ms-powerpoint' || ext === 'PPTX' || ext === 'PPT') {
-    return ext === 'PPT' ? 'PPT' : 'PPTX';
+    return ext === 'PPT' || mime === 'application/vnd.ms-powerpoint' ? 'PPT' : 'PPTX';
   }
   if (mime.includes('spreadsheetml') || mime === 'application/vnd.ms-excel' || ext === 'XLSX' || ext === 'XLS') {
-    return ext === 'XLS' ? 'XLS' : 'XLSX';
+    return ext === 'XLS' || mime === 'application/vnd.ms-excel' ? 'XLS' : 'XLSX';
   }
   if (mime === 'text/csv' || ext === 'CSV') return 'CSV';
   if (mime === 'text/plain' || ext === 'TXT') return 'TXT';
@@ -582,11 +584,43 @@ export function formatFileTypeLabel(mimeType?: string | null, fileName?: string 
   return ext || 'Document';
 }
 
-export function formatFileSizeLabel(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+export function resolveAttachmentDisplayName(
+  originalName?: string | null,
+  url?: string | null,
+  fallback = 'Attachment',
+): string {
+  const clean = (originalName ?? '').trim();
+  if (clean) return clean;
+  if (url) {
+    try {
+      const decoded = decodeURIComponent(url.split('?')[0] ?? '');
+      const seg = decoded.split('/').pop() ?? '';
+      const stripped = seg.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, '').trim();
+      if (stripped) return stripped;
+    } catch {
+      // Ignore malformed URI components in legacy URLs
+    }
+  }
+  return fallback;
+}
+
+export function formatFileSizeLabel(bytes?: number | null): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatAttachmentMetadata(
+  mimeType?: string | null,
+  fileName?: string | null,
+  sizeBytes?: number | null,
+): string {
+  const typeLabel = formatFileTypeLabel(mimeType, fileName);
+  if (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes > 0) {
+    return `${typeLabel} · ${formatFileSizeLabel(sizeBytes)}`;
+  }
+  return typeLabel;
 }
 
 // ======================== AUTH & PROFILE SCHEMAS ========================

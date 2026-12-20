@@ -30,9 +30,26 @@ vi.mock('expo-constants', () => ({
   },
 }));
 
+const previewMock = vi.fn(async () => {});
+let uploadTaskHandler:
+  | ((url: string, fileUri: string, options: Record<string, unknown>, cb?: (d: { totalBytesSent: number; totalBytesExpectedToSend: number }) => void) => Promise<{ status: number; body?: string }>)
+  | null = null;
+
 vi.mock('expo-file-system', () => ({
+  File: class MockModernFile {
+    uri: string;
+    constructor(uri: string) {
+      this.uri = uri;
+    }
+    preview = previewMock;
+  },
+}));
+
+vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///mock-docs/',
   cacheDirectory: 'file:///mock-cache/',
+  FileSystemUploadType: { BINARY_CONTENT: 0, MULTIPART: 1 },
+  FileSystemSessionType: { BACKGROUND: 0, FOREGROUND: 1 },
   getInfoAsync: vi.fn(async (uri: string) => fileExistsMap.get(uri) ?? { exists: false }),
   makeDirectoryAsync: vi.fn(async (uri: string) => {
     fileExistsMap.set(uri, { exists: true });
@@ -51,6 +68,21 @@ vi.mock('expo-file-system', () => ({
     },
     cancelAsync: async () => {},
   })),
+  createUploadTask: vi.fn(
+    (
+      url: string,
+      fileUri: string,
+      options: Record<string, unknown>,
+      cb?: (d: { totalBytesSent: number; totalBytesExpectedToSend: number }) => void,
+    ) => ({
+      uploadAsync: async () => {
+        if (uploadTaskHandler) return uploadTaskHandler(url, fileUri, options, cb);
+        cb?.({ totalBytesSent: 100, totalBytesExpectedToSend: 100 });
+        return { status: 200, body: '{}' };
+      },
+      cancelAsync: async () => {},
+    }),
+  ),
 }));
 
 vi.mock('expo-sharing', () => ({
@@ -100,13 +132,19 @@ vi.mock('expo-sqlite', () => ({
   })),
 }));
 
-import { mobileFetch, uploadMobileFile } from './api';
+import {
+  getLastUploadDiagnostics,
+  mobileFetch,
+  MobileApiError,
+  uploadMobileFile,
+} from './api';
 import { getAccessToken, getCachedAccessTokenSync, getRefreshToken, setAuthTokens } from './authStorage';
 import { resolveNotificationLinkRoute } from './notifications';
 import {
   cacheSentAttachmentLocally,
   downloadResourceForOffline,
   getVerifiedOfflineResource,
+  openOfflineFileRecord,
   removeOfflineResource,
 } from './offlineDb';
 import { useMobileStore } from '../stores/useMobileStore';
@@ -116,6 +154,8 @@ describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
     storeMap.clear();
     sqliteStore.clear();
     fileExistsMap.clear();
+    uploadTaskHandler = null;
+    previewMock.mockClear();
     vi.restoreAllMocks();
   });
 
@@ -295,8 +335,10 @@ describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
     }
     vi.stubGlobal('XMLHttpRequest', MockXHR);
 
+    // Force blob fallback when fileExistsMap has no local size entry so MockXHR verifies blob byte size
+    uploadTaskHandler = null;
     const uploaded = await uploadMobileFile({
-      uri: 'content://media/external/images/media/42',
+      uri: 'file:///mock-cache/blob-avatar.png',
       fileName: 'avatar.png',
       mimeType: 'image/png',
       sizeBytes: 50_000, // stale fallback must be overridden by actual 12-byte blob
@@ -344,5 +386,192 @@ describe('CampusChat Mobile Auth, Store & Offline Lifecycle (V6)', () => {
     expect(useMobileStore.getState().typingByConv.c1).toHaveLength(0);
 
     vi.useRealTimers();
+  });
+
+  it('V12 mobile regression: uses native createUploadTask BINARY_CONTENT without blob, retries direct S3 before relay, retries wake-up 503 finalize, and opens cached files natively', async () => {
+    await setAuthTokens({ accessToken: 'v12-tok', refreshToken: 'v12-ref' });
+
+    // 1. Native content:// URI copy -> exact disk size -> native createUploadTask BINARY_CONTENT (zero fetch(file).blob!)
+    fileExistsMap.set('content://media/external/file/99', { exists: true, size: 4096 });
+    let s3Attempts = 0;
+    let relayHits = 0;
+    let finalizeAttempts = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('file://')) {
+        throw new Error('Must NOT fetch file:// into JS blob when native stat + createUploadTask are available');
+      }
+      if (url.endsWith('/api/v1/uploads/presign')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { sizeBytes: number; mimeType: string };
+        expect(body.sizeBytes).toBe(4096);
+        expect(body.mimeType).toBe('application/pdf');
+        return new Response(
+          JSON.stringify({
+            attachment: {
+              id: 'att-v12-pdf',
+              url: '/api/v1/uploads/files/k-pdf',
+              originalName: 'Operating_Systems_Unit_2.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 4096,
+              sha256Hash: null,
+            },
+            uploadUrl: 'https://s3.mock.local/presigned-put-1',
+            driver: 's3',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/uploads/relay/')) {
+        relayHits += 1;
+        return new Response('{}', { status: 200 });
+      }
+      if (url.endsWith('/api/v1/uploads/att-v12-pdf/finalize')) {
+        finalizeAttempts += 1;
+        if (finalizeAttempts === 1) {
+          return new Response(JSON.stringify({ error: { message: 'Service Unavailable' } }), { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            attachment: {
+              id: 'att-v12-pdf',
+              url: '/api/v1/uploads/files/k-pdf',
+              originalName: 'Operating_Systems_Unit_2.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 4096,
+              sha256Hash: 'abc123',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    uploadTaskHandler = async (url, _fileUri, options, cb) => {
+      expect(options.httpMethod).toBe('PUT');
+      expect(options.uploadType).toBe(0);
+      expect((options.headers as Record<string, string>)['Content-Type']).toBe('application/pdf');
+      expect((options.headers as Record<string, string>).Authorization).toBeUndefined();
+      s3Attempts += 1;
+      if (s3Attempts === 1 && url.includes('presigned-put-1')) {
+        return { status: 503, body: '' }; // 1st S3 attempt transient -> bounded retry directly on S3!
+      }
+      cb?.({ totalBytesSent: 4096, totalBytesExpectedToSend: 4096 });
+      return { status: 200, body: '' };
+    };
+
+    const uploaded = await uploadMobileFile({
+      uri: 'content://media/external/file/99',
+      fileName: 'Operating_Systems_Unit_2.pdf',
+      mimeType: 'application/octet-stream',
+    });
+
+    expect(uploaded.id).toBe('att-v12-pdf');
+    expect(uploaded.sizeBytes).toBe(4096);
+    expect(s3Attempts).toBe(2);
+    expect(relayHits).toBe(0); // Direct S3 retry succeeded without routing bytes through Render!
+    expect(finalizeAttempts).toBe(2); // Idempotent /finalize retried cleanly on 503!
+
+    const diag = getLastUploadDiagnostics();
+    expect(diag).not.toBeNull();
+    expect(diag?.usedNativeStream).toBe(true);
+    expect(diag?.usedRelay).toBe(false);
+    expect(diag?.outcome).toBe('success');
+    expect(diag?.timings.totalMs).toBeGreaterThanOrEqual(0);
+
+    // 2. Unsupported file rejected upfront cleanly
+    await expect(
+      uploadMobileFile({
+        uri: 'file:///mock-cache/bad.exe',
+        fileName: 'bad.exe',
+        mimeType: 'application/x-msdownload',
+        sizeBytes: 100,
+      }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_FILE_TYPE' });
+
+    // 3. Sender local cache + native preview opening + missing local file fallback code
+    fileExistsMap.set('file:///mock-cache/local-notes.pdf', { exists: true, size: 4096 });
+    const cached = await cacheSentAttachmentLocally({
+      id: 'att-v12-pdf',
+      title: 'Operating_Systems_Unit_2.pdf',
+      sourceUri: 'file:///mock-cache/local-notes.pdf',
+      originalName: 'Operating_Systems_Unit_2.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 4096,
+    });
+    expect(cached).not.toBeNull();
+    await openOfflineFileRecord(cached!);
+    expect(previewMock).toHaveBeenCalledTimes(1);
+
+    fileExistsMap.delete(cached!.localUri);
+    await expect(openOfflineFileRecord(cached!)).rejects.toMatchObject({
+      code: 'LOCAL_FILE_MISSING',
+    });
+  });
+
+  it('V12 mobile regression: classifies expired S3 upload URL and refreshes presign once', async () => {
+    await setAuthTokens({ accessToken: 'v12-tok-2', refreshToken: 'v12-ref-2' });
+    fileExistsMap.set('file:///mock-cache/slides.pptx', { exists: true, size: 2048 });
+    let presignCount = 0;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/uploads/presign')) {
+        presignCount += 1;
+        return new Response(
+          JSON.stringify({
+            attachment: {
+              id: `att-s3-${presignCount}`,
+              url: `/api/v1/uploads/files/k-${presignCount}`,
+              originalName: 'slides.pptx',
+              mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+              sizeBytes: 2048,
+            },
+            uploadUrl: `https://s3.mock.local/put-${presignCount}`,
+            driver: 's3',
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith('/finalize')) {
+        return new Response(
+          JSON.stringify({
+            attachment: {
+              id: `att-s3-${presignCount}`,
+              url: `/api/v1/uploads/files/k-${presignCount}`,
+              originalName: 'slides.pptx',
+              mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+              sizeBytes: 2048,
+              sha256Hash: 'pptx-hash',
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    uploadTaskHandler = async (url) => {
+      if (url.endsWith('/put-1')) {
+        return {
+          status: 403,
+          body: '<Error><Code>RequestExpired</Code><Message>Request has expired</Message></Error>',
+        };
+      }
+      return { status: 200, body: '' };
+    };
+
+    const res = await uploadMobileFile({
+      uri: 'file:///mock-cache/slides.pptx',
+      fileName: 'slides.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    });
+    expect(presignCount).toBe(2);
+    expect(res.id).toBe('att-s3-2');
+    expect(res.sizeBytes).toBe(2048);
+    const badFileCheck = new MobileApiError('bad', 400, 'UNSUPPORTED_FILE_TYPE');
+    expect(badFileCheck.code).toBe('UNSUPPORTED_FILE_TYPE');
   });
 });
